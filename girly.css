@@ -336,12 +336,14 @@ body::before {
   box-shadow: 0 4px 12px rgba(255, 107, 157, 0.25);
 }
 
-.dialog-fields label {
+.dialog-fields label,
+.repeat-row label {
   color: var(--color-text-muted);
   font-weight: 600;
 }
 
 .dialog-fields select,
+.repeat-row select,
 .dialog-fields input[type="datetime-local"] {
   border-color: var(--color-border);
   border-radius: var(--radius-md);
@@ -352,12 +354,14 @@ body::before {
 }
 
 .dialog-fields select:focus,
+.repeat-row select:focus,
 .dialog-fields input[type="datetime-local"]:focus {
   box-shadow: 0 0 0 4px rgba(214, 51, 132, 0.1);
   background: white;
 }
 
-#todo-form > label {
+#todo-form > label,
+.repeat-row label {
   color: var(--color-text-muted);
   font-weight: 600;
 }

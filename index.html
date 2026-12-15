@@ -195,18 +195,6 @@
 
         <div class="dialog-fields">
             <label>
-            Repeatable
-            <select id="repeat-select">
-                <option value="">None</option>
-                <option value="daily">Daily</option>
-                <option value="biweekly">Twice Weekly</option>
-                <option value="weekly">Weekly</option>
-                <option value="monthly">Monthly</option>
-                <option value="biyearly">Twice Yearly</option>
-                <option value="yearly">Yearly</option>
-            </select>
-            </label>
-            <label>
             Importance
             <select id="importance-select">
                 <option value="low">Low</option>
@@ -225,10 +213,26 @@
             </select>
             </label>
         </div>
-            <label>
+            <label id="deadline-field">
             Deadline
             <input type="datetime-local" id="deadline-input">
             </label>
+            <div class="repeat-row">
+            <label id="repeat-field">
+            Repeatable
+            <select id="repeat-select">
+                <option value="">None</option>
+                <option value="daily">Daily</option>
+                <option value="biweekly">Twice Weekly</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+                <option value="biyearly">Twice Yearly</option>
+                <option value="yearly">Yearly</option>
+                <option value="by-deadline">By deadline</option>
+            </select>
+            </label>
+            <span id="repeat-hint" class="setting-hint" aria-live="polite"></span>
+            </div>
             <label>
             Notes
             <textarea id="notes-input" rows="3" placeholder="Optional notes…"></textarea>

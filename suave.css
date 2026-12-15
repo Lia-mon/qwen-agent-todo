@@ -206,6 +206,7 @@ body {
 }
 
 .dialog-fields select,
+.repeat-row select,
 .dialog-fields input[type="datetime-local"],
 #todo-input,
 #todo-form > label input[type="datetime-local"] {

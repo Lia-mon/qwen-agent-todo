@@ -7,7 +7,8 @@
  * @property {number} completed - Completion flag: 0 (active) or 1 (completed)
  * @property {number} deleted - Deletion flag: 0 (active) or 1 (trashed)
  * @property {number | null} deletedAt - Unix timestamp when task was deleted (null if not deleted)
- * @property {string | null} repeat - Repeat schedule: 'daily' | 'weekly' | 'biweekly' (twice weekly) | 'monthly' | 'biyearly' | 'yearly' | '30s' (legacy) | '' | null
+ * @property {string | null} repeat - Repeat schedule: 'daily' | 'weekly' | 'biweekly' (twice weekly) | 'monthly' | 'biyearly' | 'yearly' | 'by-deadline' | '30s' (legacy) | '' | null
+ * @property {number} [repeatIntervalMs] - Frozen interval in ms for 'by-deadline' repeats (deadline − now at creation)
  * @property {string} notes - Free-form notes
  * @property {Array<{id: string, text: string, done: boolean}>} subtasks - Simple checklist
  * @property {Array<{id: string, name: string, type: string, size: number, blob: Blob}>} attachments - File attachments
@@ -35,6 +36,9 @@ const todoInput = document.getElementById('todo-input');
 
 /** @type {HTMLSelectElement} */
 const repeatSelect = document.getElementById('repeat-select');
+
+/** @type {HTMLElement} */
+const repeatHint = document.getElementById('repeat-hint');
 
 /** @type {HTMLSelectElement} */
 const importanceSelect = document.getElementById('importance-select');
@@ -729,6 +733,37 @@ function getDurationMs(duration) {
   return (parseInt(duration) || 5) * 60 * 1000;
 }
 
+/** Units for humanizing by-deadline repeat intervals (approximate calendar
+ *  units; no weeks — intervals go straight from months to days). */
+const INTERVAL_UNITS = [
+  { ms: 365 * 24 * 60 * 60 * 1000, label: 'y' },
+  { ms: 30 * 24 * 60 * 60 * 1000, label: 'mo' },
+  { ms: 24 * 60 * 60 * 1000, label: 'd' },
+  { ms: 60 * 60 * 1000, label: 'h' },
+  { ms: 60 * 1000, label: 'm' },
+  { ms: 1000, label: 's' },
+];
+
+/**
+ * Formats a millisecond interval as at most two units, largest first:
+ * "3d 5h", "1mo 12d", "45m". Used for by-deadline repeat intervals.
+ * @param {number} ms
+ * @returns {string}
+ */
+function formatInterval(ms) {
+  let rem = Math.max(0, Math.floor(ms / 1000)) * 1000;
+  const parts = [];
+  for (const u of INTERVAL_UNITS) {
+    const n = Math.floor(rem / u.ms);
+    if (n > 0) {
+      parts.push(`${n}${u.label}`);
+      rem -= n * u.ms;
+    }
+    if (parts.length === 2) break;
+  }
+  return parts.join(' ') || '0s';
+}
+
 // ── Urgency Calculation ───────────────────────────────────────
 
 /**
@@ -919,13 +954,15 @@ function nextCrossMoment(repeat, afterMs) {
  * The shift is a WALL-CLOCK shift (rebuild the tuple with hour - h and let
  * Date normalize), NOT ms subtraction — subtracting ms across a DST
  * transition shifts the wall clock by 4 or 6 hours and corrupts the
- * comparison.
+ * comparison. For 'by-deadline' repeats the schedule is a plain relative
+ * interval (`intervalMs`), so crossing math is just integer division.
  * @param {string} repeat
  * @param {number} lastMs
  * @param {number} nowMs
+ * @param {number} [intervalMs] - Interval for 'by-deadline' repeats
  * @returns {number|null} - null for repeats with no fixed schedule
  */
-function crossesCount(repeat, lastMs, nowMs) {
+function crossesCount(repeat, lastMs, nowMs, intervalMs = 0) {
   if (nowMs < lastMs) return 0;
 
   const shift = (ms, h) => {
@@ -963,20 +1000,34 @@ function crossesCount(repeat, lastMs, nowMs) {
     case 'monthly': return monthKey(n5) - monthKey(l5) + 1;
     case 'biyearly': return monthOpen(l5, n5, 7) + monthOpen(l5, n5, 1) + 1;
     case 'yearly': return n5.getFullYear() - l5.getFullYear() + 1;
+    case 'by-deadline': {
+      // Relative interval: the stored moment plus every interval boundary
+      // after it up to nowMs (stored moment counts as one cross, same
+      // convention as the fixed schedules above).
+      if (!(intervalMs > 0)) return null;
+      return Math.floor((nowMs - lastMs) / intervalMs) + 1;
+    }
     default: return null;
   }
 }
 
 /**
- * Sets (or deletes) `nextRepeatDate` for a todo based on its repeat value,
- * strictly after `afterMs`. Deletes the field when the repeat is absent or
- * has no fixed schedule (e.g. legacy '30s') — never sets it to null.
+ * Sets (or deletes) `nextRepeatDate` for a todo based on its repeat value.
+ * Fixed-schedule repeats use the next fixed moment strictly after `afterMs`;
+ * 'by-deadline' repeats use `afterMs + repeatIntervalMs` (frozen interval).
+ * Deletes the field when the repeat is absent or has no schedule (e.g.
+ * legacy '30s', or a by-deadline task with no interval) — never sets it to null.
  * @param {Object} todo - The todo to sync.
  * @param {number} [afterMs] - Lower bound (exclusive), defaults to now.
  */
 function syncNextRepeatDate(todo, afterMs = Date.now()) {
   if (!todo.repeat) {
     delete todo.nextRepeatDate;
+    return;
+  }
+  if (todo.repeat === 'by-deadline') {
+    if (todo.repeatIntervalMs > 0) todo.nextRepeatDate = afterMs + todo.repeatIntervalMs;
+    else delete todo.nextRepeatDate;
     return;
   }
   const next = nextCrossMoment(todo.repeat, afterMs);
@@ -1019,7 +1070,7 @@ async function runScheduledReemergence() {
       // matching what would have accumulated had the app been open.
       todo.completed = 0;
       todo.completedAt = null;
-      const crossed = crossesCount(todo.repeat, todo.nextRepeatDate, now);
+      const crossed = crossesCount(todo.repeat, todo.nextRepeatDate, now, todo.repeatIntervalMs);
       todo.repeatStack = crossed != null ? crossed - 1 : 0;
       syncNextRepeatDate(todo);
       // New cycle: reset subtask progress (decompleting keeps it — same cycle).
@@ -1029,15 +1080,26 @@ async function runScheduledReemergence() {
       await dbPut(todo);
       reemerged.push(todo);
     } else {
-      if (!activeByRepeat.has(todo.repeat)) activeByRepeat.set(todo.repeat, []);
-      activeByRepeat.get(todo.repeat).push(todo);
+      // Fixed-schedule repeats all share one final date per type, so they
+      // group by repeat value; by-deadline tasks each carry their own
+      // interval, so those group by interval instead.
+      const key = todo.repeat === 'by-deadline'
+        ? `by-deadline:${todo.repeatIntervalMs || 0}`
+        : todo.repeat;
+      if (!activeByRepeat.has(key)) activeByRepeat.set(key, []);
+      activeByRepeat.get(key).push(todo);
     }
   }
 
   // Second pass: stack due active tasks. All tasks of a repeat type land
-  // on the same final date, so compute it once per type.
-  for (const [repeat, group] of activeByRepeat) {
-    const final = nextCrossMoment(repeat, now);
+  // on the same final date, so compute it once per type (per interval, for
+  // by-deadline tasks).
+  for (const [key, group] of activeByRepeat) {
+    const isDeadlineRepeat = key.startsWith('by-deadline:');
+    const intervalMs = isDeadlineRepeat ? Number(key.slice('by-deadline:'.length)) : 0;
+    const final = isDeadlineRepeat
+      ? (intervalMs > 0 ? now + intervalMs : null)
+      : nextCrossMoment(key, now);
     for (const todo of group) {
       if (final == null) {
         // Legacy repeat with no fixed schedule: stop tracking it.
@@ -1045,7 +1107,7 @@ async function runScheduledReemergence() {
       } else {
         // Count every cross in [stored, now] — the stored date is itself
         // due (it's in the scan), so it counts as a missed cross too.
-        todo.repeatStack = (todo.repeatStack || 0) + crossesCount(repeat, todo.nextRepeatDate, now);
+        todo.repeatStack = (todo.repeatStack || 0) + crossesCount(todo.repeat, todo.nextRepeatDate, now, todo.repeatIntervalMs);
         todo.nextRepeatDate = final;
       }
       await dbPut(todo);
@@ -1232,7 +1294,8 @@ function buildItem(todo, view) {
     if (todo.repeat) {
       const repBadge = document.createElement('span');
       repBadge.className = 'badge repeatable';
-      repBadge.textContent = todo.repeat;
+      repBadge.textContent = repeatBadgeText(todo);
+      if (todo.repeat === 'by-deadline') repBadge.title = `Repeats every ${formatInterval(todo.repeatIntervalMs)}`;
       meta.appendChild(repBadge);
     }
 
@@ -1297,7 +1360,8 @@ function buildItem(todo, view) {
     if (todo.repeat) {
       const repBadge = document.createElement('span');
       repBadge.className = 'badge repeatable';
-      repBadge.textContent = todo.repeat;
+      repBadge.textContent = repeatBadgeText(todo);
+      if (todo.repeat === 'by-deadline') repBadge.title = `Repeats every ${formatInterval(todo.repeatIntervalMs)}`;
       meta.appendChild(repBadge);
     }
 
@@ -1774,6 +1838,74 @@ function updateFilterButtons() {
   });
 }
 
+// ── By-deadline repeat ─────────────────────────────────────────
+
+/**
+ * Frozen repeat interval (ms) captured when "By deadline" is chosen while
+ * a future deadline is set: deadline − now. Re-captured whenever the
+ * deadline changes; cleared on dialog close and whenever the repeat
+ * selection changes away from by-deadline.
+ * @type {number | null}
+ */
+let pendingByDeadlineMs = null;
+
+/** Last value of the repeat select, used to bounce invalid selections. */
+let lastRepeatValue = '';
+
+/** Sets the hint line next to the repeat select (empty string clears it).
+ *  The hint span keeps its space reserved (see .repeat-row in styles.css),
+ *  so selecting "By deadline" never shifts the dialog layout. */
+function setRepeatHint(text) {
+  repeatHint.textContent = text || '';
+}
+
+/** Human label for the repeat badge: fixed values as-is, by-deadline as its interval. */
+function repeatBadgeText(todo) {
+  if (todo.repeat === 'by-deadline' && todo.repeatIntervalMs > 0) {
+    return `every ${formatInterval(todo.repeatIntervalMs)}`;
+  }
+  return todo.repeat;
+}
+
+/** Removes the dynamically-added custom repeat option (edit dialogs only). */
+function clearCustomRepeatOption() {
+  document.getElementById('repeat-custom-option')?.remove();
+}
+
+// "By deadline" keeps the deadline field live: the deadline−now diff is
+// captured as the repeat interval, and both the interval and the hint
+// refresh whenever the deadline changes (fires on blur / picker
+// confirmation). Without a usable future deadline the hint says
+// "No deadline set".
+function captureDeadlineInterval() {
+  const deadlineMs = deadlineInput.value ? new Date(deadlineInput.value).getTime() : NaN;
+  if (Number.isFinite(deadlineMs) && deadlineMs > Date.now()) {
+    pendingByDeadlineMs = deadlineMs - Date.now();
+    setRepeatHint(`Every ${formatInterval(pendingByDeadlineMs)}`);
+  } else {
+    pendingByDeadlineMs = null;
+    setRepeatHint('No deadline set');
+  }
+}
+
+repeatSelect.addEventListener('change', () => {
+  if (repeatSelect.value === 'by-deadline') {
+    captureDeadlineInterval();
+  } else {
+    pendingByDeadlineMs = null;
+    setRepeatHint('');
+  }
+  lastRepeatValue = repeatSelect.value;
+});
+
+// The deadline field stays available under "By deadline": any change
+// re-captures the interval and updates the hint.
+deadlineInput.addEventListener('change', () => {
+  if (repeatSelect.value === 'by-deadline') {
+    captureDeadlineInterval();
+  }
+});
+
 // ── Dialog Reset ───────────────────────────────────────────────
 
 /** Resets the dialog to its default "add" state. */
@@ -2001,6 +2133,10 @@ attachmentInput.addEventListener('change', () => {
 dialog.addEventListener('close', () => {
   dialogSubtasks = [];
   dialogAttachments = [];
+  clearCustomRepeatOption();
+  pendingByDeadlineMs = null;
+  lastRepeatValue = '';
+  setRepeatHint('');
   renderDialogSubtasks();
   renderDialogAttachments();
 });
@@ -2024,8 +2160,27 @@ function resetDialog() {
 function openEditDialog(todo) {
   editingTodoId = todo.id;
 
+  clearCustomRepeatOption();
+  pendingByDeadlineMs = null;
+
   todoInput.value = todo.text;
-  repeatSelect.value = todo.repeat || '';
+  if (todo.repeat === 'by-deadline' && todo.repeatIntervalMs > 0) {
+    // Frozen interval: shown as a distinct, off-colour custom option.
+    // Plain "By deadline" stays available to remake the interval from a
+    // freshly entered deadline instead.
+    const opt = document.createElement('option');
+    opt.id = 'repeat-custom-option';
+    opt.value = 'by-deadline-custom';
+    opt.textContent = `Every ${formatInterval(todo.repeatIntervalMs)}`;
+    opt.style.color = 'var(--color-text-muted)';
+    repeatSelect.appendChild(opt);
+    repeatSelect.value = 'by-deadline-custom';
+    setRepeatHint('');
+  } else {
+    repeatSelect.value = todo.repeat || '';
+    setRepeatHint('');
+  }
+  lastRepeatValue = repeatSelect.value;
   importanceSelect.value = todo.importance;
   durationSelect.value = todo.duration || '5';
   deadlineInput.value = todo.deadline ? msToDatetimeLocal(todo.deadline) : '';
@@ -2064,9 +2219,10 @@ function msToDatetimeLocal(timestamp) {
  * @param {'high' | 'medium' | 'low'} importance
  * @param {string | null} deadlineStr - datetime-local string
  * @param {string} duration
+ * @param {number} [repeatIntervalMs] - Frozen interval for by-deadline repeats
  * @returns {Promise<void>}
  */
-async function addTodo(text, repeat, importance, deadlineStr, duration, notes, subtasks, attachments) {
+async function addTodo(text, repeat, importance, deadlineStr, duration, notes, subtasks, attachments, repeatIntervalMs) {
   const now = Date.now();
   const deadlineMs = deadlineStr ? new Date(deadlineStr.replace(' ', 'T')).getTime() : null;
   const todo = {
@@ -2085,6 +2241,9 @@ async function addTodo(text, repeat, importance, deadlineStr, duration, notes, s
     deletedAt: null,
     profileId: currentProfileId
   };
+  // By-deadline repeats carry a frozen interval captured from the deadline
+  // at creation; the deadline field itself stays empty.
+  if (repeat === 'by-deadline' && repeatIntervalMs > 0) todo.repeatIntervalMs = repeatIntervalMs;
   syncNextRepeatDate(todo);
   const id = await dbAdd(todo);
   todo.id = id;
@@ -2105,9 +2264,11 @@ async function addTodo(text, repeat, importance, deadlineStr, duration, notes, s
  * @param {'high' | 'medium' | 'low'} importance - New priority level.
  * @param {string | null} deadlineStr - New datetime-local string.
  * @param {string} duration - New duration string.
+ * @param {number} [repeatIntervalMs] - Frozen interval for by-deadline repeats;
+ *   when omitted, an existing by-deadline task keeps its stored interval.
  * @returns {Promise<void>}
  */
-async function updateTodo(id, text, repeat, importance, deadlineStr, duration, notes, subtasks, attachments) {
+async function updateTodo(id, text, repeat, importance, deadlineStr, duration, notes, subtasks, attachments, repeatIntervalMs) {
   // Search in active first, then completed
   const todo = active.find(t => t.id === id) || completed.find(t => t.id === id);
   if (!todo) return;
@@ -2115,6 +2276,14 @@ async function updateTodo(id, text, repeat, importance, deadlineStr, duration, n
   todo.text = text;
   const prevRepeat = todo.repeat;
   todo.repeat = repeat || null;
+  // By-deadline tasks carry a frozen interval; any other repeat doesn't.
+  // Editing a by-deadline task via its custom option passes no interval,
+  // so the stored one is kept.
+  if (todo.repeat === 'by-deadline') {
+    if (repeatIntervalMs > 0) todo.repeatIntervalMs = repeatIntervalMs;
+  } else {
+    delete todo.repeatIntervalMs;
+  }
   // Keep the next cycle in sync with the (possibly changed) repeat.
   // Completed tasks anchor to completedAt; active tasks keep a still-future
   // date unless the repeat changed or the date already passed.
@@ -2370,6 +2539,22 @@ todoForm.addEventListener('submit', async e => {
   const text = todoInput.value.trim();
   if (!text) return;
 
+  // Resolve the repeat selection: the custom option maps back to
+  // 'by-deadline' with the task's frozen interval; a fresh "By deadline"
+  // pick uses the interval captured from the deadline field.
+  const repeatSel = repeatSelect.value;
+  const repeatValue = repeatSel === 'by-deadline-custom' ? 'by-deadline' : repeatSel;
+  let repeatIntervalMs;
+  if (repeatSel === 'by-deadline') {
+    // Re-capture from the live deadline field in case it changed without a
+    // firing change event.
+    captureDeadlineInterval();
+    repeatIntervalMs = pendingByDeadlineMs;
+    if (!(repeatIntervalMs > 0)) return;
+  } else {
+    repeatIntervalMs = undefined;
+  }
+
   dialogSubmit.disabled = true;
 
   try {
@@ -2377,26 +2562,28 @@ todoForm.addEventListener('submit', async e => {
       await updateTodo(
         editingTodoId,
         text,
-        repeatSelect.value,
+        repeatValue,
         importanceSelect.value,
         deadlineInput.value,
         durationSelect.value,
         notesInput.value.trim(),
         dialogSubtasks,
-        dialogAttachments
+        dialogAttachments,
+        repeatIntervalMs
       );
       resetDialog();
       dialog.close();
     } else {
       await addTodo(
         text,
-        repeatSelect.value,
+        repeatValue,
         importanceSelect.value,
         deadlineInput.value,
         durationSelect.value,
         notesInput.value.trim(),
         dialogSubtasks,
-        dialogAttachments
+        dialogAttachments,
+        repeatIntervalMs
       );
       todoInput.value = '';
       notesInput.value = '';

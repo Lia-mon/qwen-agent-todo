@@ -368,13 +368,15 @@ body::before {
   gap: 8px;
 }
 
-.dialog-fields label {
+.dialog-fields label,
+.repeat-row label {
   font-weight: 700;
   letter-spacing: 1px;
   font-family: inherit;
 }
 
 .dialog-fields select,
+.repeat-row select,
 .dialog-fields input[type="datetime-local"],
 #todo-form > label input[type="datetime-local"] {
   border-radius: 0;
