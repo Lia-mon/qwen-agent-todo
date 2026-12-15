@@ -747,21 +747,37 @@ const INTERVAL_UNITS = [
 /**
  * Formats a millisecond interval as at most two units, largest first:
  * "3d 5h", "1mo 12d", "45m". Used for by-deadline repeat intervals.
+ *
+ * Rounding up: when the interval falls within INTERVAL_ROUND_TOLERANCE of
+ * a whole multiple of a unit larger than the smallest displayed one, just
+ * that unit is shown instead (e.g. "3d 23h" → "4d", "58m" → "1h").
  * @param {number} ms
  * @returns {string}
  */
+const INTERVAL_ROUND_TOLERANCE = 0.1; // round up when within 10% of a unit
+
 function formatInterval(ms) {
-  let rem = Math.max(0, Math.floor(ms / 1000)) * 1000;
+  const total = Math.max(0, Math.floor(ms / 1000)) * 1000;
+  let rem = total;
   const parts = [];
+  let smallestMs = Infinity;
   for (const u of INTERVAL_UNITS) {
     const n = Math.floor(rem / u.ms);
     if (n > 0) {
       parts.push(`${n}${u.label}`);
+      smallestMs = u.ms;
       rem -= n * u.ms;
     }
     if (parts.length === 2) break;
   }
-  return parts.join(' ') || '0s';
+  if (parts.length === 0) return '0s';
+  // Round up to a single larger unit when close enough to a whole multiple.
+  for (const u of INTERVAL_UNITS) {
+    if (u.ms <= smallestMs) break; // only units larger than the smallest shown
+    const n = Math.ceil(total / u.ms);
+    if (n * u.ms - total <= INTERVAL_ROUND_TOLERANCE * u.ms) return `${n}${u.label}`;
+  }
+  return parts.join(' ');
 }
 
 // ── Urgency Calculation ───────────────────────────────────────

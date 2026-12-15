@@ -32,6 +32,13 @@ check('fmt 45m', formatInterval(45 * 60 * 1000), '45m');
 check('fmt 90min', formatInterval(90 * 60 * 1000), '1h 30m');
 check('fmt 0', formatInterval(0), '0s');
 check('fmt 2y', formatInterval(730 * D), '2y');
+// Round up when within 10% of a whole larger unit
+check('fmt round 3d23h', formatInterval(3 * D + 23 * 3600 * 1000), '4d');
+check('fmt round 23h50m', formatInterval(23 * 3600 * 1000 + 50 * 60 * 1000), '1d');
+check('fmt round 58m', formatInterval(58 * 60 * 1000), '1h');
+check('fmt round 1mo29d', formatInterval(59 * D), '2mo');
+check('fmt no round 45m', formatInterval(45 * 60 * 1000), '45m'); // 25% short of 1h
+check('fmt no round 3d5h', formatInterval(3 * D + 5 * 3600 * 1000), '3d 5h');
 
 // crossesCount for by-deadline (stored moment counts as one cross)
 const now = Date.UTC(2024, 5, 15, 12);
