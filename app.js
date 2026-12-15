@@ -762,6 +762,7 @@ function calculateUrgency(deadline, duration) {
  * @param {{ type: string; text: string; from?: string; to?: string }[]} changes
  */
 function sendGroupedNotification(changes) {
+  if (!notificationsEnabled()) return;
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
 
   const reEmerges = changes.filter(c => c.type === 're-emerged');
@@ -826,6 +827,13 @@ function checkTasks() {
   });
 
   if (changed) {
+    // Keep the load-time "newly urgent" dedup set (see notifyLoadEvents)
+    // current, so a reload doesn't re-announce a task whose urgency change
+    // was already notified while the app was open.
+    const urgentKey = `lastUrgentIds_${currentProfileId}`;
+    localStorage.setItem(urgentKey, JSON.stringify(
+      active.filter(t => calculateUrgency(t.deadline, t.duration) === 'stressy').map(t => t.id)
+    ));
     render();
     sendGroupedNotification(changes);
   }
@@ -2972,10 +2980,11 @@ async function init() {
   });
   checkTasks();
   notifyLoadEvents(reemergeResult);
-  // setInterval(() => {
-  //   checkTasks();
-  //   updateTimers();
-  // }, 5 * 60 * 1000); // Update repeat tasks & timers every 5 minutes (disabled for now)
+  // Live deadline countdowns / urgency badges, refreshed in place every
+  // minute (no DOM rebuild). Urgency *changes* are detected less often —
+  // each one triggers a re-render plus a grouped notification.
+  setInterval(updateTimers, 60 * 1000);
+  setInterval(checkTasks, 5 * 60 * 1000);
   render();
   // Setup settings panel event listeners
   document.getElementById('export-data')?.addEventListener('click', exportData);
