@@ -17,6 +17,9 @@
  * @property {string | null} duration - Duration string: '5' | '10' | '30' | '60' | 'multi' | null
  * @property {number} [nextRepeatDate] - Next cycle timestamp for repeatable tasks (active or completed); deleted, never nulled
  * @property {number} repeatStack - Count of crossed cycles stacked while the task was still active (0 when none)
+ * @property {number | null} [timerStartedAt] - Unix timestamp of the running focus session (only one app-wide); absent/null when idle
+ * @property {number} [timeSpentMs] - Milliseconds accumulated in the current focus cycle (reset on completion / re-emergence)
+ * @property {Array<{startedAt: number, ms: number}>} [sessions] - Banked focus sessions; permanent history, survives cycle resets
  * @property {number} profileId - ID of the profile this todo belongs to
  */
 
@@ -671,6 +674,10 @@ async function activateProfile(id) {
   notifyLoadEvents(reemergeResult);
   render();
   renderProfiles();
+  // Focus view belongs to the old profile — close it; resume the tick if
+  // this profile has a persisted running session (wall-clock keeps counting).
+  closeFocusView();
+  syncFocusTick();
   if (activeSettingsTab === 'trash') renderSettingsTrash();
 }
 
@@ -1093,6 +1100,9 @@ async function runScheduledReemergence() {
       if (todo.subtasks?.length) {
         todo.subtasks = todo.subtasks.map(s => ({ ...s, done: false }));
       }
+      // New cycle: clear the focus cycle counter (session history survives).
+      bankRunningSession(todo);
+      todo.timeSpentMs = 0;
       await dbPut(todo);
       reemerged.push(todo);
     } else {
@@ -1390,6 +1400,16 @@ function buildItem(todo, view) {
       meta.appendChild(dlBadge);
     }
 
+    if (todo.timerStartedAt) {
+      const tmBadge = document.createElement('span');
+      tmBadge.className = 'badge timer-running';
+      tmBadge.dataset.action = 'timer-open';
+      tmBadge.dataset.id = todo.id;
+      tmBadge.textContent = '⏱ ' + formatClock(focusElapsed(todo, now));
+      tmBadge.title = 'Focus timer running — click to open';
+      meta.appendChild(tmBadge);
+    }
+
     textArea.append(textEl, meta);
     textArea.appendChild(buildTimestamps(todo));
 
@@ -1399,6 +1419,10 @@ function buildItem(todo, view) {
     const hasAttachments = Boolean(todo.attachments && todo.attachments.length);
     const images = imageAttachments(todo);
     const doneCount = todo.subtasks ? todo.subtasks.filter(s => s.done).length : 0;
+    // Focus section is worth showing when a duration gives the bar a target,
+    // or any focus time/history exists.
+    const hasFocusInfo = Boolean(todo.duration) || Boolean(todo.sessions && todo.sessions.length) || todo.timeSpentMs > 0 || Boolean(todo.timerStartedAt);
+    const showExtras = hasNotes || hasSubtasks || images.length > 0 || hasFocusInfo;
 
     const actions = document.createElement('div');
     actions.className = 'item-actions';
@@ -1432,7 +1456,7 @@ function buildItem(todo, view) {
       actions.appendChild(attBadge);
     }
 
-    if (hasNotes || hasSubtasks || images.length > 0) {
+    if (showExtras) {
       const expandBtn = document.createElement('button');
       expandBtn.className = 'item-action expand-btn';
       expandBtn.textContent = 'Details';
@@ -1449,9 +1473,18 @@ function buildItem(todo, view) {
     editBtn.dataset.id = todo.id;
     actions.appendChild(editBtn);
 
+    const timerRunning = Boolean(todo.timerStartedAt);
+    const timerBtn = document.createElement('button');
+    timerBtn.className = 'item-action timer-btn' + (timerRunning ? ' running' : '');
+    timerBtn.textContent = timerRunning ? 'Stop' : 'Start';
+    timerBtn.title = timerRunning ? 'Stop focus timer' : 'Start focus timer';
+    timerBtn.dataset.action = 'timer-toggle';
+    timerBtn.dataset.id = todo.id;
+    actions.appendChild(timerBtn);
+
     li.append(checkbox, textArea, actions);
 
-    if (hasNotes || hasSubtasks || images.length > 0) {
+    if (showExtras) {
       const extras = document.createElement('div');
       extras.className = 'task-extras';
 
@@ -1517,6 +1550,29 @@ function buildItem(todo, view) {
         li._urls = urls;
         imgSection.append(imgHeading, imgGrid);
         extras.appendChild(imgSection);
+      }
+
+      if (hasFocusInfo) {
+        const fSection = document.createElement('div');
+        fSection.className = 'extras-section focus-section';
+        const fHeading = document.createElement('div');
+        fHeading.className = 'extras-heading';
+        fHeading.textContent = 'Focus';
+        const fBody = document.createElement('div');
+        fBody.className = 'focus-stats';
+        const fCycle = document.createElement('div');
+        fCycle.className = 'focus-cycle';
+        const fBar = document.createElement('div');
+        fBar.className = 'focus-bar';
+        const fFill = document.createElement('div');
+        fFill.className = 'focus-bar-fill';
+        fBar.appendChild(fFill);
+        const fAllTime = document.createElement('div');
+        fAllTime.className = 'focus-alltime';
+        fBody.append(fCycle, fBar, fAllTime);
+        fSection.append(fHeading, fBody);
+        fillFocusStats(todo, fBody);
+        extras.appendChild(fSection);
       }
 
       li.appendChild(extras);
@@ -1834,6 +1890,240 @@ function updateTimers() {
   updateFooter();
   updateFilterButtons();
 }
+
+/**
+ * Highlights the currently active filter buttons based on filter state.
+ * @returns {void}
+ */
+// ── Focus Timer ─────────────────────────────────────────────
+
+/** Sessions shorter than this are not banked (mis-click protection). */
+const MIN_SESSION_MS = 30_000;
+
+/** @type {number | null} Id of the task whose focus view is open (null = closed). */
+let focusTodoId = null;
+/** @type {number | null} Id of the 1s tick interval while a session runs. */
+let focusTickId = null;
+
+const focusView = document.getElementById('focus-view');
+const focusName = document.getElementById('focus-name');
+const focusElapsedEl = document.getElementById('focus-elapsed');
+const focusProgress = document.getElementById('focus-progress');
+const focusFill = document.getElementById('focus-progress-fill');
+const focusTarget = document.getElementById('focus-target');
+const focusAllTimeEl = document.getElementById('focus-alltime');
+
+/** Finds a todo by id across active and completed lists. */
+function findTodoById(id) {
+  return active.find(t => t.id === id) || completed.find(t => t.id === id) || null;
+}
+
+/** Formats milliseconds as m:ss or h:mm:ss (focus clock). */
+function formatClock(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+/** Finds the todo with a running timer, if any (one timer app-wide). */
+function findRunningTimer() {
+  return active.find(t => t.timerStartedAt) || completed.find(t => t.timerStartedAt) || null;
+}
+
+/** Current-cycle elapsed: banked cycle time plus the running session. */
+function focusElapsed(todo, now = Date.now()) {
+  return (todo.timeSpentMs || 0) + (todo.timerStartedAt ? now - todo.timerStartedAt : 0);
+}
+
+/** All-time total: every banked session plus the running session. */
+function focusAllTime(todo, now = Date.now()) {
+  const logged = (todo.sessions || []).reduce((sum, s) => sum + s.ms, 0);
+  return logged + (todo.timerStartedAt ? now - todo.timerStartedAt : 0);
+}
+
+/** Banks a finished running session onto the todo if long enough to matter. */
+function bankRunningSession(todo, now = Date.now()) {
+  if (!todo || !todo.timerStartedAt) return;
+  const ms = now - todo.timerStartedAt;
+  if (ms >= MIN_SESSION_MS) {
+    todo.sessions = [...(todo.sessions || []), { startedAt: todo.timerStartedAt, ms }];
+    todo.timeSpentMs = (todo.timeSpentMs || 0) + ms;
+  }
+  todo.timerStartedAt = null;
+}
+
+/** Starts (or, with another running, swaps to) a focus session on a task. */
+async function startFocusTimer(todo) {
+  if (!todo || todo.timerStartedAt) return;
+  const running = findRunningTimer();
+  if (running) {
+    const ok = await showConfirm(
+      `"${running.text}" has been running for ${formatClock(Date.now() - running.timerStartedAt)}. ` +
+      `Stop it and start "${todo.text}"?`
+    );
+    if (!ok) return;
+    await stopFocusTimer(running);
+  }
+  todo.timerStartedAt = Date.now();
+  await dbPut(todo);
+  updateTimerButtons();
+  openFocusView(todo);
+  syncFocusTick();
+}
+
+/** Stops a task's running session, banking it if over the threshold. */
+async function stopFocusTimer(todo) {
+  if (!todo || !todo.timerStartedAt) return;
+  bankRunningSession(todo);
+  await dbPut(todo);
+  if (focusTodoId === todo.id) closeFocusView();
+  syncFocusTick();
+  updateTimerButtons();
+}
+
+/** Card button handler: toggles the focus session for a task. */
+async function toggleFocusTimer(id) {
+  const todo = findTodoById(id);
+  if (!todo) return;
+  if (todo.timerStartedAt) await stopFocusTimer(todo);
+  else await startFocusTimer(todo);
+}
+
+/** Opens the full-screen focus view for a running task. */
+function openFocusView(todo) {
+  focusTodoId = todo.id;
+  focusView.hidden = false;
+  updateFocusUI();
+}
+
+/** Closes the focus view. The session keeps running. */
+function closeFocusView() {
+  focusTodoId = null;
+  focusView.hidden = true;
+}
+
+/** Refreshes running-card badges and the open focus view (1s tick). */
+function updateFocusUI() {
+  updateTimerButtons();
+  if (focusTodoId == null) return;
+  const todo = findTodoById(focusTodoId);
+  if (!todo || !todo.timerStartedAt) { closeFocusView(); syncFocusTick(); return; }
+  const now = Date.now();
+  const elapsed = focusElapsed(todo, now);
+  focusName.textContent = todo.text;
+  focusElapsedEl.textContent = formatClock(elapsed);
+  const durationMs = todo.duration ? getDurationMs(todo.duration) : null;
+  if (durationMs) {
+    focusProgress.hidden = false;
+    focusTarget.hidden = false;
+    focusFill.style.width = (Math.min(elapsed / durationMs, 1) * 100).toFixed(1) + '%';
+    focusFill.classList.toggle('over', elapsed > durationMs);
+    focusTarget.textContent = elapsed > durationMs
+      ? `${formatInterval(durationMs)} planned · +${formatInterval(elapsed - durationMs)} over`
+      : `${formatInterval(durationMs)} planned`;
+  } else {
+    focusProgress.hidden = true;
+    focusTarget.hidden = true;
+  }
+  const sessions = todo.sessions || [];
+  const allTime = focusAllTime(todo, now);
+  focusAllTimeEl.textContent = allTime > 0
+    ? `All-time: ${formatInterval(allTime)} · ${sessions.length} session${sessions.length === 1 ? '' : 's'}`
+    : '';
+}
+
+/** Syncs card buttons/badges with running state (structural changes). */
+function updateTimerButtons() {
+  const now = Date.now();
+  document.querySelectorAll('.todo-item').forEach(li => {
+    const todo = findTodoById(Number(li.dataset.id));
+    if (!todo) return;
+    const running = Boolean(todo.timerStartedAt);
+    const btn = li.querySelector('.timer-btn');
+    if (btn) {
+      btn.textContent = running ? 'Stop' : 'Start';
+      btn.classList.toggle('running', running);
+      btn.title = running ? 'Stop focus timer' : 'Start focus timer';
+    }
+    let badge = li.querySelector('.badge.timer-running');
+    if (running) {
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'badge timer-running';
+        badge.dataset.action = 'timer-open';
+        badge.dataset.id = String(todo.id);
+        badge.title = 'Focus timer running — click to open';
+        const meta = li.querySelector('.meta');
+        if (meta) meta.appendChild(badge);
+      }
+      badge.textContent = '⏱ ' + formatClock(focusElapsed(todo, now));
+    } else if (badge) {
+      badge.remove();
+    }
+
+    // Keep an expanded details panel's focus stats live while ticking.
+    const stats = li.querySelector('.focus-stats');
+    if (stats) fillFocusStats(todo, stats);
+  });
+}
+
+/**
+ * Fills a `.focus-stats` container (details extras) with the task's current
+ * focus cycle, progress bar, and all-time line. Used at build time and on
+ * every 1s tick while a session runs.
+ * @param {Object} todo
+ * @param {HTMLElement} body - Container holding .focus-cycle / .focus-bar / .focus-alltime
+ */
+function fillFocusStats(todo, body) {
+  const now = Date.now();
+  const cycleEl = body.querySelector('.focus-cycle');
+  const barEl = body.querySelector('.focus-bar');
+  const fillEl = body.querySelector('.focus-bar-fill');
+  const allTimeEl = body.querySelector('.focus-alltime');
+  const elapsed = focusElapsed(todo, now);
+  const durationMs = todo.duration ? getDurationMs(todo.duration) : null;
+
+  if (cycleEl) {
+    cycleEl.textContent = durationMs
+      ? `${formatInterval(elapsed)} of ${formatInterval(durationMs)} focused` +
+        (elapsed > durationMs ? ` (+${formatInterval(elapsed - durationMs)} over)` : '')
+      : `${formatInterval(elapsed)} focused`;
+  }
+  if (barEl && fillEl) {
+    barEl.hidden = !durationMs;
+    if (durationMs) {
+      fillEl.style.width = (Math.min(elapsed / durationMs, 1) * 100).toFixed(1) + '%';
+      fillEl.classList.toggle('over', elapsed > durationMs);
+    }
+  }
+  if (allTimeEl) {
+    const sessions = todo.sessions || [];
+    const allTime = focusAllTime(todo, now);
+    allTimeEl.textContent = allTime > 0
+      ? `All-time: ${formatInterval(allTime)} · ${sessions.length} session${sessions.length === 1 ? '' : 's'}`
+      : '';
+    allTimeEl.hidden = allTime <= 0;
+  }
+}
+
+/** Runs the 1s tick while a session is running; stops it otherwise. */
+function syncFocusTick() {
+  if (findRunningTimer()) {
+    if (focusTickId == null) focusTickId = setInterval(updateFocusUI, 1000);
+  } else if (focusTickId != null) {
+    clearInterval(focusTickId);
+    focusTickId = null;
+  }
+}
+
+document.getElementById('focus-stop').addEventListener('click', () => stopFocusTimer(findTodoById(focusTodoId)));
+document.getElementById('focus-close').addEventListener('click', closeFocusView);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && focusTodoId != null) closeFocusView();
+});
 
 /**
  * Highlights the currently active filter buttons based on filter state.
@@ -2376,6 +2666,13 @@ async function toggleTodo(id) {
     todo.completedAt = Date.now();
     syncNextRepeatDate(todo);
     todo.repeatStack = 0;
+    // Focus timer: bank any running session, then clear the cycle counter.
+    // The session log survives — it is this task's permanent history.
+    bankRunningSession(todo);
+    todo.timeSpentMs = 0;
+    if (focusTodoId === todo.id) closeFocusView();
+    syncFocusTick();
+    updateTimerButtons();
     const idx = active.indexOf(todo);
     if (idx > -1) active.splice(idx, 1);
     binaryInsert(completed, todo, (a, b) => b.completedAt - a.completedAt);
@@ -2412,6 +2709,11 @@ async function deleteTodo(id) {
 
   todo.deleted = 1;
   todo.deletedAt = Date.now();
+  // A trashed task's timer shouldn't keep running invisibly — bank it.
+  bankRunningSession(todo);
+  if (focusTodoId === todo.id) closeFocusView();
+  syncFocusTick();
+  updateTimerButtons();
 
   if (activeIdx !== -1) {
     active.splice(activeIdx, 1);
@@ -2694,6 +2996,14 @@ todoList.addEventListener('click', (e) => {
         const expanded = item.classList.toggle('expanded');
         item.querySelectorAll('.expand-btn').forEach(btn => btn.setAttribute('aria-expanded', String(expanded)));
       }
+      break;
+    }
+    case 'timer-toggle':
+      toggleFocusTimer(id);
+      break;
+    case 'timer-open': {
+      const timerTodo = active.find(t => t.id === id) || completed.find(t => t.id === id);
+      if (timerTodo && timerTodo.timerStartedAt) openFocusView(timerTodo);
       break;
     }
     case 'toggle-subtask':
@@ -3189,6 +3499,8 @@ async function init() {
   setInterval(updateTimers, 60 * 1000);
   setInterval(checkTasks, 5 * 60 * 1000);
   render();
+  // Resume a persisted focus session if one was running (one timer app-wide).
+  if (findRunningTimer()) syncFocusTick();
   // Setup settings panel event listeners
   document.getElementById('export-data')?.addEventListener('click', exportData);
   document.getElementById('import-data-btn')?.addEventListener('click', () => document.getElementById('import-data')?.click());

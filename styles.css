@@ -1397,6 +1397,51 @@ body {
   word-break: break-word;
 }
 
+/* Focus stats in the details extras: cycle line, progress bar, all-time */
+.task-extras .focus-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task-extras .focus-cycle {
+  font-size: 0.85rem;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-extras .focus-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-hover);
+  overflow: hidden;
+}
+
+.task-extras .focus-bar[hidden] {
+  display: none;
+}
+
+.task-extras .focus-bar-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: inherit;
+  background: var(--color-primary);
+  transition: width 1s linear;
+}
+
+.task-extras .focus-bar-fill.over {
+  background: var(--color-danger);
+}
+
+.task-extras .focus-alltime {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.task-extras .focus-alltime[hidden] {
+  display: none;
+}
+
 .task-extras .subtask-list {
   list-style: none;
   margin: 0;
@@ -1795,4 +1840,163 @@ html.row-lines #completed-list > li:nth-child(even) {
   box-shadow: var(--shadow-sm);
   text-align: center;
   font-size: 0.9rem;
+}
+
+/* ═══════════════════════════════════════════
+   FOCUS TIMER
+   ═══════════════════════════════════════════ */
+
+/* Running-state accents on the card's Start/Stop button */
+.item-action.timer-btn.running {
+  color: var(--color-danger);
+  border-color: var(--color-danger);
+}
+
+/* Live elapsed badge in the card meta row; click re-opens the focus view */
+.badge.timer-running {
+  background: var(--color-primary);
+  color: var(--color-on-accent);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  animation: timer-pulse 2s ease-in-out infinite;
+}
+
+@keyframes timer-pulse {
+  50% { opacity: 0.55; }
+}
+
+/* Full-screen focus view — takes over the screen while a session runs */
+.focus-view {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--color-backdrop);
+}
+
+.focus-view[hidden] {
+  display: none;
+}
+
+.focus-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: min(420px, 100%);
+  padding: 36px 28px;
+  text-align: center;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.3);
+}
+
+.focus-name {
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--color-title);
+  overflow-wrap: anywhere;
+}
+
+.focus-elapsed {
+  font-size: 3.4rem;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.focus-progress {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-hover);
+  overflow: hidden;
+}
+
+.focus-progress[hidden] {
+  display: none;
+}
+
+.focus-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: inherit;
+  background: var(--color-primary);
+  transition: width 1s linear;
+}
+
+/* Past the planned duration: the bar fills and turns danger red */
+.focus-progress-fill.over {
+  background: var(--color-danger);
+}
+
+.focus-target {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.focus-target[hidden] {
+  display: none;
+}
+
+.focus-alltime {
+  min-height: 1em;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.focus-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+}
+
+.focus-stop {
+  font-family: inherit;
+  font-size: 1.1rem;
+  font-weight: 700;
+  padding: 14px;
+  border: none;
+  border-radius: var(--radius-lg);
+  background: var(--color-danger);
+  color: var(--color-on-accent);
+  cursor: pointer;
+  transition: background var(--transition-base);
+}
+
+.focus-stop:hover {
+  background: var(--color-danger-hover);
+}
+
+.focus-stop:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.focus-close {
+  font-family: inherit;
+  font-size: 0.85rem;
+  padding: 8px;
+  border: none;
+  background: none;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.focus-close:hover {
+  color: var(--color-text);
+}
+
+.focus-close:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+  border-radius: var(--radius-sm);
 }

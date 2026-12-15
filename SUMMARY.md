@@ -8,7 +8,7 @@ A vanilla HTML/CSS/JS **Progressive Web App** (PWA) for tracking tasks with repe
 
 ## Next Up
 
-Nothing pending — the repeatable-task rework (fixed-schedule re-emergence + stacking), the notifications rework (load-time + grouped notifications, history in Settings), and custom by-deadline repeat intervals are all merged. Live countdowns and periodic urgency checks run again (`updateTimers()` every 60s, `checkTasks()` every 5min).
+Nothing pending — the repeatable-task rework (fixed-schedule re-emergence + stacking), the notifications rework (load-time + grouped notifications, history in Settings), custom by-deadline repeat intervals, and the per-task focus timer are all merged. Live countdowns and periodic urgency checks run again (`updateTimers()` every 60s, `checkTasks()` every 5min); a 1s tick runs only while a focus session is active. Planned next: sound effects (first event: timer stop / duration reached) — Web Audio synthesized tones + a persisted settings toggle.
 
 An experiment with splitting `app.js` into finer files was considered and set aside: the coupling is mostly shared mutable state + DOM refs, which manual module splits don't improve. A small framework (Preact/Alpine-style) would be the better lever if the app ever outgrows vanilla.
 
@@ -18,7 +18,7 @@ An experiment with splitting `app.js` into finer files was considered and set as
 
 | File | Purpose |
 |------|---------|
-| `index.html` | Single-page HTML structure. Contains the task panel, settings dialog, profile dialog, add/edit dialog, and confirm dialog. Loads all CSS themes and the JS bundle. |
+| `index.html` | Single-page HTML structure. Contains the task panel, settings dialog, profile dialog, add/edit dialog, confirm dialog, and the focus-timer overlay. Loads all CSS themes and the JS bundle. |
 | `app.js` | All application logic. DOM manipulation, IndexedDB operations, rendering, filtering, pagination, notifications, theme switching, profile management, data import/export. |
 | `styles.css` | Base styles and CSS custom properties (colors, radii, transitions, spacing). Defines the "Classic" theme. Includes base layout, components, badges, trash actions, pagination, and responsive breakpoints. |
 | `girly.css` | Pink/pastel theme override — rounded corners, soft shadows, pink accent colors. |
@@ -33,6 +33,7 @@ An experiment with splitting `app.js` into finer files was considered and set as
 | `tools/contrast.js` | Node CLI WCAG contrast checker for the theme CSS (`node tools/contrast.js`); merges `:root` tokens per theme and reports contrast ratios for color+background rule pairs. |
 | `tools/cross-tests.js` | Property tests for the repeat cross math (`crossesCount` vs a per-cross loop; open-app vs closed-app equivalence). |
 | `tools/test-repeat.mjs` | Quick harness for the repeat/interval core (`node tools/test-repeat.mjs`): extracts the pure logic regions from `app.js` and checks `formatInterval`, `nextCrossMoment`, `crossesCount`, `syncNextRepeatDate`. |
+| `tools/test-timer.mjs` | Quick harness for the focus-timer core (`node tools/test-timer.mjs`): extracts the timer region from `app.js` and checks `formatClock`, elapsed/all-time math, session banking (threshold + swap flow). |
 | `icon-192x192.png` | PWA icon (192×192). |
 | `icon-512x512.png` | PWA icon (512×512). |
 | `icon.xcf` | GIMP source file for the PWA icons. |
@@ -63,6 +64,9 @@ Todo {
   deletedAt: number | null
   nextRepeatDate: number  // Next fixed cycle moment; present on all repeatable tasks (active or completed), deleted (never nulled) otherwise
   repeatStack: number     // Count of crossed cycles stacked while the task was still active (0 when none)
+  timerStartedAt: number | undefined  // Unix timestamp of the running focus session (one app-wide); absent when idle
+  timeSpentMs: number | undefined     // Milliseconds accumulated in the current focus cycle (reset on completion / re-emergence)
+  sessions: Array<{startedAt: number, ms: number}> | undefined  // Banked focus sessions — permanent per-task history, survives cycle resets
   profileId: number              // Owning profile (profiles store)
 }
 ```
@@ -157,6 +161,18 @@ Repeatable tasks track their next fixed calendar cross at **all times** (local t
 - Legacy `'30s'` repeat values have no fixed schedule: `nextCrossMoment` returns `null`, so `syncNextRepeatDate` deletes the field and legacy tasks stop repeating once their stored `nextRepeatDate` (if any) is processed.
 - **By-deadline intervals** — picking "By deadline" captures the `deadline − now` diff as a frozen `repeatIntervalMs`; the deadline input stays live in the dialog and the hint (`Every 3d 5h`, via `formatInterval`) updates as the deadline changes. Completed → `completedAt + interval`; active → now + interval. Stacking groups by-deadline tasks per interval (each carries its own). Editing shows the frozen interval as a distinct off-colour custom option; plain "By deadline" remakes it from a fresh deadline. `formatInterval` humanizes with at most two units, no weeks (months fall straight to days), and rounds up to a single larger unit when within `INTERVAL_ROUND_TOLERANCE` (10%) of a whole multiple (`3d 23h` → `4d`, `58m` → `1h`).
 - The cross math is pinned by `tools/cross-tests.js` (property test of `crossesCount` vs the per-cross loop, plus open-app vs closed-app equivalence); re-run it across timezones if `nextCrossMoment` ever changes. The interval/humanizer core is covered by `tools/test-repeat.mjs`.
+
+### Focus Timer
+
+Per-task focus tracking with a full-screen focus view. One timer runs app-wide at a time.
+
+- **Start/Stop button** right of Edit on every task card; starting opens the focus view (task name, big clock, progress bar vs `duration`, big Stop, "Close — keeps running").
+- **Real elapsed, no cap** — closing the tab/laptop never stops or truncates a session; `timerStartedAt` is a stored timestamp and elapsed is computed from the wall clock, so time keeps counting while away. Past the planned duration the bar fills and turns red with a `+Xh Ym over` label.
+- **Session banking** — on stop (or swap/complete/trash), the session is banked into `sessions` if it's ≥ `MIN_SESSION_MS` (30s, mis-click protection); crumbs are dropped.
+- **Cycle vs history** — `timeSpentMs` is the current cycle and resets on completion / re-emergence (mirroring `repeatStack`); `sessions` is permanent per-task history. The focus view shows a derived all-time line (`All-time: 6h 40m · 14 sessions`) — totals are always computed, never stored, so nothing can drift.
+- **One at a time** — starting a second timer asks to confirm stopping the first (custom confirm dialog, shows the running task's elapsed).
+- **Card indicator** — a pulsing `⏱ 12:04` badge in the card meta shows the live session; clicking it re-opens the focus view. Closing the view (button or Escape) keeps the session running; the 1s tick (`syncFocusTick`) only runs while a session exists.
+- **Persistence** — all three fields ride the todo record through IndexedDB, export/import, and profile switches; a running session resumes (tick restarts) on load or profile return. Trashing a task banks its session rather than leaving it running invisibly.
 
 ### Urgency System
 
@@ -276,6 +292,9 @@ Tasks are never immediately removed. Deletion sets `deleted = 1` and `deletedAt 
 16. **Re-emergence consumes one cross** — a completed task re-emerges on its stored cross (that cross is not stacked); crosses after it, while the app was closed, stack on re-emergence, matching what an always-open app would have accumulated. Time spent in trash still doesn't stack (restoring re-anchors from now, keeping any existing stack).
 17. **No periodic background run** — PWA background sync doesn't fire in a controlled manner, so re-emergence/stacking fires on page load and profile switch only; crosses missed in between are counted (as a single scan) on next open.
 18. **Stacking resets on completion** — completing (or decompleting) a repeatable resets `repeatStack` to 0; the stack only accumulates while the task sits active across cycle crosses. Restoring an active repeatable from trash re-anchors `nextRepeatDate` to now but keeps any existing stack.
+19. **Focus timer counts real elapsed, uncapped** — sessions are wall-clock deltas from a stored `timerStartedAt`; leaving the tab/laptop open never truncates or stops them (study/exercise/cleaning tasks are often open-ended). Overflow past `duration` shows as a red full bar + `+over` label rather than being clamped away.
+20. **One focus timer app-wide** — starting a second asks to confirm stopping the first; no pause state exists (stop banks the session, `timerStartedAt` returns to null). Multi-tasking timers are intentionally not supported.
+21. **Focus session history is derived, not stored** — `sessions` holds only banked finished sessions (≥ 30s); all-time totals and the current-cycle bar are computed on the fly, so stored numbers can never drift from their parts. `timeSpentMs` (cycle) resets on completion/re-emergence; `sessions` never does.
 
 ---
 
