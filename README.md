@@ -90,7 +90,7 @@ This project demonstrates the viability of local LLM agents for software develop
 
 ## User Notes
 
-Damn it's singing it's own praises in the section above o_o. It's okay I'm using a 4060ti 16GB + 32GB of DDR4 RAM
+Damn it's singing it's own praises in the section above o_o. It's okay I'm using a 4060ti 16GB + 32GB of DDR4 RAM. Well using a 5060 currently + 32GB DDR4 (just location diff :b). It's pretty interesting honestly. LLMs are really funny. Most of the stuff was written by them really, I tried not to write too much / steer too much. The setup itself has been a bit messy, I learnt a lot along the way. This one was my first attempt at these things. LLMs can be so capable and yet so far at the same time from what we consider intelligence. Oh well.
 
 ## License
 
