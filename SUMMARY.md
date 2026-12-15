@@ -8,10 +8,9 @@ A vanilla HTML/CSS/JS **Progressive Web App** (PWA) for tracking tasks with repe
 
 ## Next Up
 
-The repeatable task rework (fixed-schedule re-emergence + stacking) is merged. The notifications rework is in progress on the `notifications` branch:
+Nothing pending — the repeatable-task rework (fixed-schedule re-emergence + stacking), the notifications rework (load-time + grouped notifications, history in Settings), and custom by-deadline repeat intervals are all merged. Live countdowns and periodic urgency checks run again (`updateTimers()` every 60s, `checkTasks()` every 5min).
 
-- **Load-time notifications** (done) — `notifyLoadEvents` announces re-emerged, stacked, and newly-urgent tasks on page load / profile switch. The OS banner needs permission; a history is kept in Settings → Notifications (recorded whenever notifications are enabled).
-- **Live countdowns / periodic urgency** (deferred) — `updateTimers()` and `checkTasks()` have no live caller (the 5-minute interval is commented out in `init()`), so deadline countdown badges freeze at their rendered value and urgency-*change* notifications never fire. Re-enabling the interval (or a lighter one) restores both.
+An experiment with splitting `app.js` into finer files was considered and set aside: the coupling is mostly shared mutable state + DOM refs, which manual module splits don't improve. A small framework (Preact/Alpine-style) would be the better lever if the app ever outgrows vanilla.
 
 ---
 
@@ -32,6 +31,8 @@ The repeatable task rework (fixed-schedule re-emergence + stacking) is merged. T
 | `LICENSE` | MIT License. |
 | `.github/workflows/static.yml` | GitHub Pages deploy workflow — pushes to `main` deploy the repo root via `actions/deploy-pages`. |
 | `tools/contrast.js` | Node CLI WCAG contrast checker for the theme CSS (`node tools/contrast.js`); merges `:root` tokens per theme and reports contrast ratios for color+background rule pairs. |
+| `tools/cross-tests.js` | Property tests for the repeat cross math (`crossesCount` vs a per-cross loop; open-app vs closed-app equivalence). |
+| `tools/test-repeat.mjs` | Quick harness for the repeat/interval core (`node tools/test-repeat.mjs`): extracts the pure logic regions from `app.js` and checks `formatInterval`, `nextCrossMoment`, `crossesCount`, `syncNextRepeatDate`. |
 | `icon-192x192.png` | PWA icon (192×192). |
 | `icon-512x512.png` | PWA icon (512×512). |
 | `icon.xcf` | GIMP source file for the PWA icons. |
@@ -51,7 +52,8 @@ Todo {
   deadline: number | null   // Unix timestamp
   duration: string | null  // '5' | '10' | '30' | '60' | 'multi'
   importance: 'high' | 'medium' | 'low'
-  repeat: string | null  // 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'biyearly' | 'yearly'; '' = no repeat; '30s' legacy-only
+  repeat: string | null  // 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'biyearly' | 'yearly' | 'by-deadline'; '' = no repeat; '30s' legacy-only
+  repeatIntervalMs: number | undefined  // Frozen interval (deadline − now at creation) for 'by-deadline' repeats
   notes: string          // Free-form notes (dialog textarea)
   subtasks: Array<{id: string, text, done}>  // id is a UUID string (crypto.randomUUID) — unlike numeric todo/profile ids
   attachments: Array<{id, name, type, size, blob: Blob}>  // File attachments
@@ -126,7 +128,7 @@ purgeAllTrash() → manual (Data Management): permanently deletes trash >30 days
 - **Subtasks** — inline checklist in the dialog (add/check/remove); an `N/M` progress badge shows at the right of the list item; subtasks can also be toggled directly from the Details panel (persists via `dbPut`, updates badge/heading in place)
 - **Attachments** — styled file picker in the dialog (dashed drop-zone, image files get a scrollable gallery preview — a track with prev/next buttons and an `N/M` counter); blobs stored on the todo, single badge at the right of the list item — paperclip icon when there are non-image attachments, image icon + count for images (inline Feather SVGs, `stroke: currentColor`, so they follow the badge's theme color; images viewable in the Details panel); click a name in the edit dialog to download
 - **Details panel** — a Details button (shown when the item has notes, subtasks, or image attachments) toggles an inline `.task-extras` panel showing the notes text, a tappable subtask checklist (✓/○), and an Images section (grid of attached images) when present; attachments themselves (name + size, click to download) live only in the edit dialog. The chevron rotates to indicate the open state. Toggled via the `expand-extras` delegated action
-- **Deadline badge** — items with a deadline show a formatted countdown (`2d 5h`, `Overdue`) computed at render time; it is only refreshed by `updateTimers()`, which currently has no live caller (see Next Up)
+- **Deadline badge** — items with a deadline show a formatted countdown (`2d 5h`, `Overdue`) computed at render time; countdowns refresh every 60s via `updateTimers()`
 - **Complete tasks** by clicking the checkbox — fade+shrink exit animation (`.todo-item.removing`, element removed on `transitionend` with a timeout fallback), then moves from active to completed
 - **Delete tasks** (soft delete) — moves to trash, not permanently removed
 - **Restore from trash** — moves back to active or completed depending on prior state
@@ -144,6 +146,7 @@ Repeatable tasks track their next fixed calendar cross at **all times** (local t
 | `monthly` (Monthly) | 1st of the month, 5am |
 | `biyearly` (Twice Yearly) | Jul 1 5am or Jan 1 5am, whichever is next |
 | `yearly` (Yearly) | Jan 1 5am |
+| `by-deadline` (By deadline) | Custom: `deadline − now` at creation, frozen as `repeatIntervalMs`; next date = completion/activation time + interval |
 
 - `nextRepeatDate` is maintained via `syncNextRepeatDate(todo, afterMs)` at every state change: add, edit, complete, decomplete, and restore-from-trash. Completing anchors it to `completedAt`; active tasks anchor to now (an existing still-future date is kept on edit unless the repeat changed).
 - **Stacking** — when a due scan finds an active task past its `nextRepeatDate`, it does not re-emerge; instead every cross missed since the stored date (the stored date itself is due and counts) is added to `repeatStack`, and `nextRepeatDate` advances to the first cross after now. Missed cycles accumulate (shown as an `x N` suffix on the title, where N = repeatStack + 1, i.e. total cycles owed; coloured per theme via `--stack-count`) until the task is completed, which resets the stack. Due active tasks are grouped by repeat value: all tasks of a type land on the same final date, so it is computed once per type; each task's missed crosses are counted in O(1) by `crossesCount` (shift-and-compare calendar arithmetic, DST-safe).
@@ -152,7 +155,8 @@ Repeatable tasks track their next fixed calendar cross at **all times** (local t
 - Editing a completed repeatable recomputes `nextRepeatDate` from `completedAt` (or deletes it if the repeat was removed).
 - Re-emerged tasks keep their original `createdAt` sort position (they don't jump to the top of the list).
 - Legacy `'30s'` repeat values have no fixed schedule: `nextCrossMoment` returns `null`, so `syncNextRepeatDate` deletes the field and legacy tasks stop repeating once their stored `nextRepeatDate` (if any) is processed.
-- The cross math is pinned by `tools/cross-tests.js` (property test of `crossesCount` vs the per-cross loop, plus open-app vs closed-app equivalence); re-run it across timezones if `nextCrossMoment` ever changes.
+- **By-deadline intervals** — picking "By deadline" captures the `deadline − now` diff as a frozen `repeatIntervalMs`; the deadline input stays live in the dialog and the hint (`Every 3d 5h`, via `formatInterval`) updates as the deadline changes. Completed → `completedAt + interval`; active → now + interval. Stacking groups by-deadline tasks per interval (each carries its own). Editing shows the frozen interval as a distinct off-colour custom option; plain "By deadline" remakes it from a fresh deadline. `formatInterval` humanizes with at most two units, no weeks (months fall straight to days), and rounds up to a single larger unit when within `INTERVAL_ROUND_TOLERANCE` (10%) of a whole multiple (`3d 23h` → `4d`, `58m` → `1h`).
+- The cross math is pinned by `tools/cross-tests.js` (property test of `crossesCount` vs the per-cross loop, plus open-app vs closed-app equivalence); re-run it across timezones if `nextCrossMoment` ever changes. The interval/humanizer core is covered by `tools/test-repeat.mjs`.
 
 ### Urgency System
 
@@ -162,7 +166,7 @@ Repeatable tasks track their next fixed calendar cross at **all times** (local t
 - **Balanced**: Reasonable buffer between duration and deadline
 - **Lax**: Plenty of time relative to duration
 
-`checkTasks()` (urgency tracking only) detects changes and triggers grouped notifications. Dormant while the periodic interval is disabled — it runs once on init (a no-op, since `lastUrgencyMap` was just seeded); the map is re-seeded on profile switch.
+`checkTasks()` (urgency tracking only) detects changes, re-renders, and triggers grouped notifications. It runs every 5 minutes and once on init (the init run is a no-op, since `lastUrgencyMap` was just seeded); the map is re-seeded on profile switch.
 
 ### Filtering
 
@@ -208,7 +212,7 @@ Browser Notification API. Two paths:
 
 - **Load-time notification** (`notifyLoadEvents`) — on page load and profile switch, announces tasks that re-emerged or stacked while the app was closed, plus tasks that newly became urgent (stressy). The OS banner is sent only when notifications are enabled and permission is granted; a history entry is recorded whenever notifications are enabled (so it works even without a banner). The history is shown in Settings → Notifications (capped at 50, newest first) with a Clear button.
   - "Newly urgent" is tracked per profile in `lastUrgentIds_<profile>` so a reload doesn't re-announce the same tasks; re-emerged/stacked tasks are excluded from the urgent list to avoid duplication.
-- **Grouped notifications** (`sendGroupedNotification`) — supports re-emergence + urgency-change types, but is currently unreachable: `checkTasks` runs once at init (a no-op, since `lastUrgencyMap` was just seeded) and the periodic interval is disabled.
+- **Grouped notifications** (`sendGroupedNotification`) — supports re-emergence + urgency-change types; fires from the 5-minute `checkTasks` interval whenever urgency classifications change.
 
 Notification click focuses or opens the app window (handled by SW).
 
@@ -255,7 +259,7 @@ Tasks are never immediately removed. Deletion sets `deleted = 1` and `deletedAt 
 ## Known / Intentional Design Decisions
 
 1. **In-memory arrays as source of truth** — IndexedDB is the persistence layer, but JS arrays drive the UI. Manual DB edits will desync until page reload.
-2. **5-minute `checkTasks()` interval disabled** — `checkTasks` is urgency-only now and runs once on init. Urgency notifications are paused until the interval is re-enabled (see the deferred bundle in `untracked/report.md`).
+2. **Periodic timers run in-page only** — `updateTimers()` (60s) refreshes deadline countdowns and `checkTasks()` (5min) drives urgency-change notifications, but both stop when the tab is closed or backgrounded; nothing catches up until the next page load or profile switch.
 3. **Trash ignores filters** — The settings trash shows all deleted items regardless of active filter state.
 4. **Single dialog for add and edit** — `#add-task-dialog` is reused; `editingTodoId` distinguishes the mode.
 5. **iOS zoom backstop is scoped, not global** — each form control declares `font-size: 1rem` explicitly; a `@media (pointer: coarse)` rule forces `16px !important` on touch devices only, where mobile browsers auto-zoom on focus of sub-16px inputs. Desktop rendering is governed purely by the explicit declarations.
@@ -269,10 +273,9 @@ Tasks are never immediately removed. Deletion sets `deleted = 1` and `deletedAt 
 13. **Re-emerged tasks keep their original sort position** — sorted by original `createdAt`, not moved to the top of the list.
 14. **`formatTimestamp` omits the year for the current year** — the year is shown only for older tasks.
 15. **Notification toggle is persisted; Reduce Motion is not** — the notification checkbox is stored in `notifEnabled` and initialized from it on load (it gates both the OS banner and the history); the Reduce Motion toggle still resets on reload.
-16. **`updateTimers()` has no live caller** — deadline countdown badges freeze at their rendered value until reload; re-enabling the 5-minute interval restores them (see Next Up).
-17. **Re-emergence consumes one cross** — a completed task re-emerges on its stored cross (that cross is not stacked); crosses after it, while the app was closed, stack on re-emergence, matching what an always-open app would have accumulated. Time spent in trash still doesn't stack (restoring re-anchors from now, keeping any existing stack).
-18. **No periodic background run** — PWA background sync doesn't fire in a controlled manner, so re-emergence/stacking fires on page load and profile switch only; crosses missed in between are counted (as a single scan) on next open.
-19. **Stacking resets on completion** — completing (or decompleting) a repeatable resets `repeatStack` to 0; the stack only accumulates while the task sits active across cycle crosses. Restoring an active repeatable from trash re-anchors `nextRepeatDate` to now but keeps any existing stack.
+16. **Re-emergence consumes one cross** — a completed task re-emerges on its stored cross (that cross is not stacked); crosses after it, while the app was closed, stack on re-emergence, matching what an always-open app would have accumulated. Time spent in trash still doesn't stack (restoring re-anchors from now, keeping any existing stack).
+17. **No periodic background run** — PWA background sync doesn't fire in a controlled manner, so re-emergence/stacking fires on page load and profile switch only; crosses missed in between are counted (as a single scan) on next open.
+18. **Stacking resets on completion** — completing (or decompleting) a repeatable resets `repeatStack` to 0; the stack only accumulates while the task sits active across cycle crosses. Restoring an active repeatable from trash re-anchors `nextRepeatDate` to now but keeps any existing stack.
 
 ---
 
