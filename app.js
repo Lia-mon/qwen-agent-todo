@@ -2055,6 +2055,17 @@ function playEventSound(name) {
   try { SFX[name](ctx, Math.min(1, Math.max(0, vol / 100))); } catch { /* audio must never break app logic */ }
 }
 
+/** Silences everything: playing clips, pending cut-offs, and synth tails. */
+function stopAllSfx() {
+  for (const id of Object.keys(sfxPlayers)) {
+    clearTimeout(sfxCutTimers[id]);
+    const player = sfxPlayers[id];
+    try { player.pause(); player.currentTime = 0; } catch { /* ignore */ }
+  }
+  // Suspends the shared context so in-flight synth tones die too.
+  if (sfxCtx && sfxCtx.state === 'running') sfxCtx.suspend().catch(() => {});
+}
+
 /** Plays a named sound effect if enabled. Silently no-ops without Web Audio. */
 function playSfx(name) {
   if (!sfxEnabled()) return;
@@ -2079,7 +2090,7 @@ async function initSfxPlayers() {
   renderSfxControls();
 }
 
-/** Saves an uploaded clip for an event, persists it, and previews it once. */
+/** Saves an uploaded clip for an event and persists it (no preview playback). */
 async function setCustomSfx(eventId, file) {
   if (!file || !(file.type || '').startsWith('audio/')) {
     alert('That file doesn\u2019t look like audio.');
@@ -2096,7 +2107,6 @@ async function setCustomSfx(eventId, file) {
   sfxPlayers[eventId] = new Audio(URL.createObjectURL(file));
   sfxNames[eventId] = file.name;
   renderSfxControls();
-  playEventSound(eventId); // instant feedback
 }
 
 /** Removes an event's custom clip, falling back to the synth sound. */
@@ -2230,6 +2240,7 @@ async function stopFocusTimer(todo) {
   if (!todo || !todo.timerStartedAt) return;
   bankRunningSession(todo);
   await dbPut(todo);
+  stopAllSfx(); // silence any sound that was still playing
   if (focusTodoId === todo.id) closeFocusView();
   syncFocusTick();
   updateTimerButtons();
@@ -3830,6 +3841,9 @@ async function init() {
   document.getElementById('sfx-toggle')?.addEventListener('change', toggleSfx);
   if (document.getElementById('sfx-toggle')) document.getElementById('sfx-toggle').checked = sfxEnabled();
   document.getElementById('sfx-test')?.addEventListener('click', previewSfx);
+  document.querySelectorAll('[data-sfx-play]').forEach(btn => {
+    btn.addEventListener('click', () => { stopAllSfx(); playEventSound(btn.dataset.sfxPlay); });
+  });
   document.querySelectorAll('[data-sfx-upload]').forEach(btn => {
     btn.addEventListener('click', () => document.querySelector(`[data-sfx-input="${btn.dataset.sfxUpload}"]`)?.click());
   });
