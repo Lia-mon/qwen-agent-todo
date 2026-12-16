@@ -29,14 +29,17 @@ self.addEventListener('activate', event => {
 });
 
 // ── Fetch ─────────────────────────────────────────────────────
-// Network-first for all requests. Always fetches fresh assets,
-// re-caches on every load to survive iOS 7-day cache expiry.
+// Network-first for all requests, bypassing the HTTP cache entirely
+// (no cache-busting query params needed). GitHub Pages sends no
+// Cache-Control headers, so browsers would otherwise heuristically
+// serve stale assets for days — this keeps every load fresh and
+// re-caches on the fly to survive iOS 7-day cache expiry.
 
 self.addEventListener('fetch', event => {
   const { request } = event;
 
   event.respondWith(
-    fetch(request)
+    fetch(request, { cache: 'no-store' })
       .then(response => {
         // Clone and cache for future requests (stale-while-revalidate)
         if (response.ok && request.method === 'GET') {

@@ -157,41 +157,58 @@
             <p class="setting-hint">Minimizes animations and transitions for reduced motion preference.</p>
             <div class="setting-row">
             <span>Sound Effects</span>
+            <div class="sfx-master">
+            <button id="sfx-test" class="settings-action-btn">Preview</button>
             <label class="toggle">
                 <input type="checkbox" id="sfx-toggle">
                 <span class="toggle-slider"></span>
             </label>
             </div>
-            <div class="setting-row">
-            <span>Preview</span>
-            <button id="sfx-test" class="settings-action-btn">Play chime</button>
             </div>
             <p class="setting-hint">Soft chimes when you complete a task, start a focus session, or finish a sprint.</p>
-            <div class="setting-row">
+            <div class="sfx-event">
+            <div class="sfx-event-head">
             <span>Complete a task</span>
             <div class="sfx-custom-btns">
             <button class="settings-action-btn" data-sfx-upload="complete">Upload clip</button>
             <button class="settings-action-btn danger" data-sfx-clear="complete" hidden>Reset</button>
             </div>
+            </div>
+            <div class="sfx-event-controls">
+            <label class="sfx-field"><span>Volume</span><input type="range" id="sfx-vol-complete" min="0" max="100" step="5"><span id="sfx-volval-complete" class="sfx-tune-val">100%</span></label>
+            <label class="sfx-field"><span>Cut off</span><input type="number" id="sfx-dur-complete" min="0" step="0.5"><span>s</span></label>
+            </div>
             <input type="file" accept="audio/*" data-sfx-input="complete" hidden>
             </div>
-            <div class="setting-row">
+            <div class="sfx-event">
+            <div class="sfx-event-head">
             <span>Start a focus session</span>
             <div class="sfx-custom-btns">
             <button class="settings-action-btn" data-sfx-upload="start">Upload clip</button>
             <button class="settings-action-btn danger" data-sfx-clear="start" hidden>Reset</button>
             </div>
+            </div>
+            <div class="sfx-event-controls">
+            <label class="sfx-field"><span>Volume</span><input type="range" id="sfx-vol-start" min="0" max="100" step="5"><span id="sfx-volval-start" class="sfx-tune-val">100%</span></label>
+            <label class="sfx-field"><span>Cut off</span><input type="number" id="sfx-dur-start" min="0" step="0.5"><span>s</span></label>
+            </div>
             <input type="file" accept="audio/*" data-sfx-input="start" hidden>
             </div>
-            <div class="setting-row">
+            <div class="sfx-event">
+            <div class="sfx-event-head">
             <span>Finish a sprint</span>
             <div class="sfx-custom-btns">
             <button class="settings-action-btn" data-sfx-upload="sprint">Upload clip</button>
             <button class="settings-action-btn danger" data-sfx-clear="sprint" hidden>Reset</button>
             </div>
+            </div>
+            <div class="sfx-event-controls">
+            <label class="sfx-field"><span>Volume</span><input type="range" id="sfx-vol-sprint" min="0" max="100" step="5"><span id="sfx-volval-sprint" class="sfx-tune-val">100%</span></label>
+            <label class="sfx-field"><span>Cut off</span><input type="number" id="sfx-dur-sprint" min="0" step="0.5"><span>s</span></label>
+            </div>
             <input type="file" accept="audio/*" data-sfx-input="sprint" hidden>
             </div>
-            <p class="setting-hint">Upload your own clips (MP3 or any audio format) to replace the built-in chimes. Clips are stored on this device only — they aren't included in exports.</p>
+            <p class="setting-hint">Upload your own clips (MP3 or any audio format) to replace the built-in chimes — stored on this device only, never in exports. Volume applies to clips and chimes alike; cut-off trims a clip's playback (0 plays the whole thing).</p>
         </div>
         <div id="settings-trash" class="settings-tab-content">
             <ul id="settings-deleted-list"></ul>

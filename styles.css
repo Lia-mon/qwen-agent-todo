@@ -293,6 +293,65 @@ body {
   gap: 8px;
 }
 
+.sfx-master {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* One compact card per sound event. */
+.sfx-event {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 10px 0;
+}
+
+.sfx-event-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.sfx-event-controls {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.sfx-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-secondary);
+  font-size: 0.9em;
+}
+
+.sfx-field input[type="range"] {
+  width: 130px;
+  accent-color: var(--color-primary);
+}
+
+.sfx-field input[type="number"] {
+  width: 62px;
+  padding: 5px 7px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.sfx-tune-val {
+  min-width: 38px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .setting-row:last-child {
   border-bottom: none;
 }

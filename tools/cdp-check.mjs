@@ -440,6 +440,31 @@ const sfxCleared = await evaluate(`(async () => {
 })()`);
 check('reset restores synth, store emptied', sfxCleared.hasPlayer === false && sfxCleared.label === 'Upload clip' && sfxCleared.clearShown === false && sfxCleared.stored === 0, JSON.stringify(sfxCleared));
 
+const sfxTune = await evaluate(`(async () => {
+  const sampleRate = 8000, samples = 16000; // 2s of silence — long enough to prove cut-off
+  const buf = new ArrayBuffer(44 + samples * 2);
+  const dv = new DataView(buf);
+  const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); dv.setUint32(4, 36 + samples * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, sampleRate, true); dv.setUint32(32, 2, true); ws(36, 'data');
+  dv.setUint32(40, samples * 2, true);
+  await setCustomSfx('complete', new File([new Blob([buf], { type: 'audio/wav' })], 'beep.wav', { type: 'audio/wav' }));
+  const vol = document.getElementById('sfx-vol-complete');
+  vol.value = 40; vol.dispatchEvent(new Event('input')); vol.dispatchEvent(new Event('change'));
+  const dur = document.getElementById('sfx-dur-complete');
+  dur.value = '0.5'; dur.dispatchEvent(new Event('change'));
+  const p = sfxPref('complete');
+  const r = { vol: p.vol, dur: p.dur, playerVol: sfxPlayers.complete.volume, label: document.getElementById('sfx-volval-complete').textContent };
+  // cut-off actually pauses the clip early (clip is 2s, cut at 0.5s)
+  const cut = await new Promise(res => { setTimeout(() => res(sfxPlayers.complete.paused), 900); });
+  r.cutPausedEarly = cut;
+  localStorage.removeItem('sfxPrefs');
+  await clearCustomSfx('complete');
+  return r;
+})()`);
+check('volume + cut-off prefs stored and applied', sfxTune.vol === 40 && sfxTune.dur === 0.5 && Math.abs(sfxTune.playerVol - 0.4) < 0.001 && sfxTune.label === '40%' && sfxTune.cutPausedEarly === true, JSON.stringify(sfxTune));
+
 // ── errors ──
 check('no page/console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 

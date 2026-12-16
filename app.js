@@ -1922,6 +1922,25 @@ const SFX_EVENTS = [
 const sfxPlayers = {};
 /** eventId -> original file name, for the settings UI. */
 const sfxNames = {};
+/** eventId -> pending cut-off timer (pause handle for trimmed clips). */
+const sfxCutTimers = {};
+
+/** Per-event tuning: volume (0–100) and cut-off length in seconds (0 = full clip). */
+function sfxPrefs() {
+  try { return JSON.parse(localStorage.getItem('sfxPrefs') || '{}') || {}; } catch { return {}; }
+}
+function sfxPref(id) {
+  const p = sfxPrefs()[id] || {};
+  return {
+    vol: typeof p.vol === 'number' ? p.vol : 100,
+    dur: typeof p.dur === 'number' && p.dur > 0 ? p.dur : 0,
+  };
+}
+function setSfxPref(id, patch) {
+  const all = sfxPrefs();
+  all[id] = { ...sfxPref(id), ...patch };
+  localStorage.setItem('sfxPrefs', JSON.stringify(all));
+}
 
 /** Stores a custom clip (Blob + name) for an event in IndexedDB. */
 function sfxStorePut(entry) {
@@ -1993,37 +2012,47 @@ function sfxTone(ctx, { freq, at = 0, dur = 0.3, type = 'triangle', vol = 0.2 })
  */
 const SFX = {
   /** Task complete: gentle rising C-major arpeggio, a soft "ta-da". */
-  complete(ctx) {
-    sfxTone(ctx, { freq: 523.25, dur: 0.35 });
-    sfxTone(ctx, { freq: 659.25, at: 0.09, dur: 0.35 });
-    sfxTone(ctx, { freq: 783.99, at: 0.18, dur: 0.5 });
+  complete(ctx, k = 1) {
+    sfxTone(ctx, { freq: 523.25, dur: 0.35, vol: 0.2 * k });
+    sfxTone(ctx, { freq: 659.25, at: 0.09, dur: 0.35, vol: 0.2 * k });
+    sfxTone(ctx, { freq: 783.99, at: 0.18, dur: 0.5, vol: 0.2 * k });
   },
   /** Focus session start: soft rising two-note "off we go". */
-  start(ctx) {
-    sfxTone(ctx, { freq: 440, type: 'sine', dur: 0.18, vol: 0.15 });
-    sfxTone(ctx, { freq: 659.25, at: 0.1, type: 'sine', dur: 0.3, vol: 0.15 });
+  start(ctx, k = 1) {
+    sfxTone(ctx, { freq: 440, type: 'sine', dur: 0.18, vol: 0.15 * k });
+    sfxTone(ctx, { freq: 659.25, at: 0.1, type: 'sine', dur: 0.3, vol: 0.15 * k });
   },
   /** Sprint finished: bright double bell — "ding-ding!". */
-  sprint(ctx) {
-    sfxTone(ctx, { freq: 880, type: 'sine', dur: 0.25, vol: 0.18 });
-    sfxTone(ctx, { freq: 880, at: 0.18, type: 'sine', dur: 0.4, vol: 0.18 });
-    sfxTone(ctx, { freq: 1318.51, at: 0.18, type: 'sine', dur: 0.4, vol: 0.06 }); // shimmer
+  sprint(ctx, k = 1) {
+    sfxTone(ctx, { freq: 880, type: 'sine', dur: 0.25, vol: 0.18 * k });
+    sfxTone(ctx, { freq: 880, at: 0.18, type: 'sine', dur: 0.4, vol: 0.18 * k });
+    sfxTone(ctx, { freq: 1318.51, at: 0.18, type: 'sine', dur: 0.4, vol: 0.06 * k }); // shimmer
   },
 };
 
 /**
  * Plays an event's sound: the user's custom clip if one is set, otherwise
- * the synthesized palette. Fire-and-forget — never throws.
+ * the synthesized palette. Honors the per-event volume (both paths) and the
+ * cut-off length (clips only; 0 = play the whole clip). Fire-and-forget.
  */
 function playEventSound(name) {
+  const { vol, dur } = sfxPref(name);
   const custom = sfxPlayers[name];
   if (custom) {
-    try { custom.currentTime = 0; custom.play().catch(() => {}); } catch { /* ignore */ }
+    clearTimeout(sfxCutTimers[name]);
+    try {
+      custom.volume = Math.min(1, Math.max(0, vol / 100));
+      custom.currentTime = 0;
+      custom.play().catch(() => {});
+      if (dur > 0) {
+        sfxCutTimers[name] = setTimeout(() => { custom.pause(); custom.currentTime = 0; }, dur * 1000);
+      }
+    } catch { /* ignore */ }
     return;
   }
   const ctx = getSfxCtx();
   if (!ctx || !SFX[name]) return;
-  try { SFX[name](ctx); } catch { /* audio must never break app logic */ }
+  try { SFX[name](ctx, Math.min(1, Math.max(0, vol / 100))); } catch { /* audio must never break app logic */ }
 }
 
 /** Plays a named sound effect if enabled. Silently no-ops without Web Audio. */
@@ -2063,6 +2092,7 @@ async function setCustomSfx(eventId, file) {
     return;
   }
   if (sfxPlayers[eventId]) URL.revokeObjectURL(sfxPlayers[eventId].src);
+  clearTimeout(sfxCutTimers[eventId]);
   sfxPlayers[eventId] = new Audio(URL.createObjectURL(file));
   sfxNames[eventId] = file.name;
   renderSfxControls();
@@ -2072,13 +2102,14 @@ async function setCustomSfx(eventId, file) {
 /** Removes an event's custom clip, falling back to the synth sound. */
 async function clearCustomSfx(eventId) {
   try { await sfxStoreDelete(eventId); } catch { /* keep UI consistent anyway */ }
+  clearTimeout(sfxCutTimers[eventId]);
   if (sfxPlayers[eventId]) URL.revokeObjectURL(sfxPlayers[eventId].src);
   delete sfxPlayers[eventId];
   delete sfxNames[eventId];
   renderSfxControls();
 }
 
-/** Syncs the custom-audio buttons with what's currently stored. */
+/** Syncs the custom-audio buttons and tuning inputs with stored state. */
 function renderSfxControls() {
   SFX_EVENTS.forEach(({ id }) => {
     const upload = document.querySelector(`[data-sfx-upload="${id}"]`);
@@ -2088,6 +2119,13 @@ function renderSfxControls() {
     upload.textContent = has ? 'Replace clip' : 'Upload clip';
     upload.title = has && sfxNames[id] ? sfxNames[id] : '';
     clear.hidden = !has;
+    const { vol, dur } = sfxPref(id);
+    const volInput = document.getElementById(`sfx-vol-${id}`);
+    const volVal = document.getElementById(`sfx-volval-${id}`);
+    const durInput = document.getElementById(`sfx-dur-${id}`);
+    if (volInput) volInput.value = vol;
+    if (volVal) volVal.textContent = `${vol}%`;
+    if (durInput && document.activeElement !== durInput) durInput.value = dur;
   });
 }
 
@@ -3804,6 +3842,23 @@ async function init() {
   });
   document.querySelectorAll('[data-sfx-clear]').forEach(btn => {
     btn.addEventListener('click', () => clearCustomSfx(btn.dataset.sfxClear));
+  });
+  // Per-event volume + cut-off tuning
+  SFX_EVENTS.forEach(({ id }) => {
+    const vol = document.getElementById(`sfx-vol-${id}`);
+    const volVal = document.getElementById(`sfx-volval-${id}`);
+    const dur = document.getElementById(`sfx-dur-${id}`);
+    vol?.addEventListener('input', () => {
+      setSfxPref(id, { vol: Number(vol.value) });
+      if (volVal) volVal.textContent = `${vol.value}%`;
+      if (sfxPlayers[id]) sfxPlayers[id].volume = Number(vol.value) / 100;
+    });
+    vol?.addEventListener('change', () => playEventSound(id)); // audition on release
+    dur?.addEventListener('change', () => {
+      const v = Math.max(0, Number(dur.value) || 0);
+      dur.value = v;
+      setSfxPref(id, { dur: v });
+    });
   });
   document.getElementById('clear-notif-history')?.addEventListener('click', () => {
     localStorage.removeItem(NOTIF_HISTORY_KEY);
