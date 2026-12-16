@@ -86,27 +86,20 @@ await sleep(500);
 const added = await evaluate(`({ count: active.length, dur: active[0]?.duration })`);
 check('task added with duration', added.count === 1 && Number(added.dur) === 30, JSON.stringify(added));
 
-// ── start the timer → sprint modal → Go (normal start) ──
+// ── start the timer directly (no picker) ──
 await evaluate(`document.querySelector('[data-action="timer-toggle"]').click()`);
-await sleep(300);
-const sprintModal = await evaluate(`(() => {
-  const d = document.getElementById('sprint-dialog');
-  return { open: d.open, btns: [...d.querySelectorAll('button')].map(b => b.textContent.trim()) };
-})()`);
-check('Start opens sprint modal with 4 choices', sprintModal.open === true && sprintModal.btns.length === 4
-  && sprintModal.btns.some(b => /⚡ 5 min/.test(b)) && sprintModal.btns.some(b => /⚡ 10 min/.test(b))
-  && sprintModal.btns.some(b => /⚡ 20 min/.test(b)) && sprintModal.btns.some(b => /Go 🚀🚀!/.test(b)),
-  JSON.stringify(sprintModal.btns));
-await shot('01b-sprint-modal');
-await evaluate(`document.getElementById('sprint-go').click()`);
 await sleep(400);
 const fieldsAfterStart = await evaluate(`({ started: typeof active[0].timerStartedAt === 'number' })`);
 check('timer fields initialised on start', fieldsAfterStart.started === true);
 const focusState = await evaluate(`(() => {
   const v = document.getElementById('focus-view');
-  return { shown: !v.hidden, name: document.getElementById('focus-name').textContent, elapsed: document.getElementById('focus-elapsed').textContent, target: document.getElementById('focus-target').textContent };
+  return { shown: !v.hidden, name: document.getElementById('focus-name').textContent, elapsed: document.getElementById('focus-elapsed').textContent, target: document.getElementById('focus-target').textContent, sprintBtns: [...document.querySelectorAll('.focus-sprint-btn')].map(b => b.textContent.trim()) };
 })()`);
 check('focus view opens on Start', focusState.shown === true, JSON.stringify(focusState));
+check('focus view has 🏃 5/10/20 sprint buttons', focusState.sprintBtns.length === 3
+  && focusState.sprintBtns.some(b => /🏃 5 min/.test(b)) && focusState.sprintBtns.some(b => /🏃 10 min/.test(b))
+  && focusState.sprintBtns.some(b => /🏃 20 min/.test(b)),
+  JSON.stringify(focusState.sprintBtns));
 check('task name shown', /Write documentation/.test(focusState.name), focusState.name);
 await shot('02-focus-view');
 
@@ -139,8 +132,6 @@ await evaluate(`
 await sleep(400);
 const swapResult = await evaluate(clickInItem('timer-toggle', 'Second task'));
 check('second timer click handled', swapResult === 'ok', swapResult);
-await sleep(300);
-await evaluate(`document.getElementById('sprint-go').click()`); // sprint modal → Go
 await sleep(300);
 const confirmOpen = await evaluate(`document.getElementById('confirm-dialog').open`);
 check('swap confirm dialog appears', confirmOpen === true);
@@ -185,15 +176,13 @@ await sleep(200);
 // ── Escape closes focus view (keeps running) ──
 await evaluate(clickInItem('timer-toggle', 'Second task'));
 await sleep(300);
-await evaluate(`document.getElementById('sprint-go').click()`); // modal → Go starts it
-await sleep(300);
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await sleep(200);
 const escState = await evaluate(`({ hidden: document.getElementById('focus-view').hidden, running: !!active.find(t => t.timerStartedAt) })`);
 check('Escape closes view, timer keeps running', escState.hidden === true && escState.running === true, JSON.stringify(escState));
 
-// ── sprint start: ⚡ 10 min overrides the planned duration for one cycle ──
-await evaluate(clickInItem('timer-toggle', 'Second task')); // running → stops directly, no modal
+// ── focus-view sprint buttons: 🏃 10 min retargets the running session, re-click clears ──
+await evaluate(clickInItem('timer-toggle', 'Second task')); // running → stops
 await sleep(300);
 await evaluate(`
   (() => {
@@ -206,14 +195,24 @@ await evaluate(`
 await sleep(400);
 await evaluate(clickInItem('timer-toggle', 'Sprint task'));
 await sleep(300);
-await evaluate(`document.querySelector('#sprint-dialog [data-sprint="10"]').click()`);
-await sleep(400);
+await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`);
+await sleep(300);
 const sprintState = await evaluate(`(() => {
   const t = active.find(t => t.text === 'Sprint task');
-  return { running: !!t.timerStartedAt, sprintMs: t.sprintTargetMs, target: document.getElementById('focus-target').textContent, barVisible: !document.getElementById('focus-progress').hidden };
+  const btn = document.querySelector('.focus-sprint-btn[data-sprint="10"]');
+  return { running: !!t.timerStartedAt, sprintMs: t.sprintTargetMs, target: document.getElementById('focus-target').textContent, barVisible: !document.getElementById('focus-progress').hidden, btnActive: btn.classList.contains('active') };
 })()`);
-check('⚡ 10 min sprint starts with sprint target', sprintState.running === true && sprintState.sprintMs === 600e3 && /⚡ 10m planned/.test(sprintState.target) && sprintState.barVisible === true, JSON.stringify(sprintState));
+check('🏃 10 min sets sprint target + highlights', sprintState.running === true && sprintState.sprintMs === 600e3 && /🏃 10m planned/.test(sprintState.target) && sprintState.barVisible === true && sprintState.btnActive === true, JSON.stringify(sprintState));
 await shot('07b-sprint-focus');
+await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`); // re-click → clear
+await sleep(300);
+const sprintCleared = await evaluate(`(() => {
+  const t = active.find(t => t.text === 'Sprint task');
+  return { sprintMs: t.sprintTargetMs ?? null, target: document.getElementById('focus-target').textContent, btnActive: document.querySelector('.focus-sprint-btn[data-sprint="10"]').classList.contains('active') };
+})()`);
+check('re-click clears sprint override', sprintCleared.sprintMs === null && sprintCleared.btnActive === false, JSON.stringify(sprintCleared));
+await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`); // set again for the stop check
+await sleep(200);
 await evaluate(`document.getElementById('focus-stop').click()`);
 await sleep(300);
 const afterSprintStop = await evaluate(`(() => { const t = active.find(t => t.text === 'Sprint task'); return { sprintMs: t.sprintTargetMs ?? null }; })()`);
@@ -242,9 +241,7 @@ await evaluate(`
 `);
 await sleep(400);
 await evaluate(`document.querySelector('[data-action="timer-toggle"]').click()`);
-await sleep(300);
-await evaluate(`document.getElementById('sprint-go').click()`); // modal → Go starts it
-await sleep(300);
+await sleep(400);
 await send('Page.navigate', { url: 'http://localhost:8123/index.html' });
 await sleep(1200);
 const resumed = await evaluate(`({ running: !!active.find(t => t.timerStartedAt), badge: !!document.querySelector('[data-action="timer-open"]') })`);

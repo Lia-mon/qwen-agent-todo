@@ -18,7 +18,7 @@
  * @property {number} [nextRepeatDate] - Next cycle timestamp for repeatable tasks (active or completed); deleted, never nulled
  * @property {number} repeatStack - Count of crossed cycles stacked while the task was still active (0 when none)
  * @property {number | null} [timerStartedAt] - Unix timestamp of the running focus session (only one app-wide); absent/null when idle
- * @property {number} [sprintTargetMs] - One-cycle target override (⚡ sprint start); cleared when the session banks
+ * @property {number} [sprintTargetMs] - One-cycle target override (🏃 sprint button); cleared when the session banks
  * @property {number} [timeSpentMs] - Milliseconds accumulated in the current focus cycle (reset on completion / re-emergence)
  * @property {Array<{startedAt: number, ms: number}>} [sessions] - Banked focus sessions; permanent history, survives cycle resets
  * @property {number} profileId - ID of the profile this todo belongs to
@@ -1965,7 +1965,7 @@ function cycleTargetMs(todo) {
 
 /** Starts (or, with another running, swaps to) a focus session on a task.
  *  @param {Object} todo - The task to focus on.
- *  @param {number} [sprintMs] - Optional one-cycle target override (⚡ sprint); omit for a normal start. */
+ *  @param {number} [sprintMs] - Optional one-cycle target override (🏃 sprint); omit for a normal start. */
 async function startFocusTimer(todo, sprintMs = null) {
   if (!todo || todo.timerStartedAt) return;
   const running = findRunningTimer();
@@ -1996,12 +1996,12 @@ async function stopFocusTimer(todo) {
   updateTimerButtons();
 }
 
-/** Card button handler: stops a running session, or opens the sprint picker. */
+/** Card button handler: stops a running session, or starts a plain one. */
 async function toggleFocusTimer(id) {
   const todo = findTodoById(id);
   if (!todo) return;
   if (todo.timerStartedAt) await stopFocusTimer(todo);
-  else openSprintDialog(todo);
+  else await startFocusTimer(todo);
 }
 
 /** Opens the full-screen focus view for a running task. */
@@ -2033,10 +2033,13 @@ function updateFocusUI() {
     focusTarget.hidden = false;
     focusFill.style.width = (Math.min(elapsed / durationMs, 1) * 100).toFixed(1) + '%';
     focusFill.classList.toggle('over', elapsed > durationMs);
-    const sprintTag = todo.sprintTargetMs ? '⚡ ' : '';
+    const sprintTag = todo.sprintTargetMs ? '🏃 ' : '';
     focusTarget.textContent = elapsed > durationMs
       ? `${sprintTag}${formatInterval(durationMs)} planned · +${formatInterval(elapsed - durationMs)} over`
       : `${sprintTag}${formatInterval(durationMs)} planned`;
+    document.querySelectorAll('.focus-sprint-btn').forEach(btn => {
+      btn.classList.toggle('active', todo.sprintTargetMs === Number(btn.dataset.sprint) * 60000);
+    });
   } else {
     focusProgress.hidden = true;
     focusTarget.hidden = true;
@@ -2138,30 +2141,17 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && focusTodoId != null) closeFocusView();
 });
 
-// ── Sprint picker: [Start] → ⚡ 5/10/20 min sprint, or a normal Go ──
-const sprintDialog = document.getElementById('sprint-dialog');
-const sprintTaskName = document.getElementById('sprint-task-name');
-let sprintTodoId = null;
-
-/** Opens the sprint picker for a task that is not running. */
-function openSprintDialog(todo) {
-  sprintTodoId = todo.id;
-  sprintTaskName.textContent = `"${todo.text}" — pick a quick sprint, or just go.`;
-  sprintDialog.showModal();
-}
-
-sprintDialog.querySelectorAll('[data-sprint]').forEach(btn => {
-  btn.addEventListener('click', () => {
+// ── Focus-view sprint buttons: 🏃 5/10/20 min retarget the running session ──
+document.querySelectorAll('.focus-sprint-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const todo = findTodoById(focusTodoId);
+    if (!todo || !todo.timerStartedAt) return;
     const ms = Number(btn.dataset.sprint) * 60 * 1000;
-    const todo = findTodoById(sprintTodoId);
-    sprintDialog.close();
-    if (todo) startFocusTimer(todo, ms);
+    if (todo.sprintTargetMs === ms) delete todo.sprintTargetMs; // re-click clears
+    else todo.sprintTargetMs = ms;
+    await dbPut(todo);
+    updateFocusUI();
   });
-});
-document.getElementById('sprint-go').addEventListener('click', () => {
-  const todo = findTodoById(sprintTodoId);
-  sprintDialog.close();
-  if (todo) startFocusTimer(todo);
 });
 
 /**

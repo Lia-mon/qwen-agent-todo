@@ -1742,45 +1742,42 @@ html.row-lines #completed-list > li:nth-child(even) {
   padding: 0 24px 20px;
 }
 
-/* ── Sprint Picker Dialog ─────────────────────────────────────── */
+/* ── Focus-view sprint buttons ──────────────────────────────────── */
 
-#sprint-dialog {
-  border: none;
-  border-radius: var(--radius-xl);
-  padding: 0;
-  max-width: 420px;
-  width: 90%;
-  box-shadow: var(--shadow-md);
-  background: var(--color-surface);
-  color: var(--color-text);
-  margin: auto;
+.focus-sprints {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  margin-top: 10px;
 }
 
-#sprint-dialog::backdrop {
-  background: var(--color-backdrop);
-  backdrop-filter: blur(4px);
-}
-
-#sprint-dialog h3 {
-  padding: 20px 24px 0;
-  margin: 0;
-}
-
-.sprint-buttons {
-  flex-wrap: wrap;
-  padding: 0 24px 20px;
-}
-
-.sprint-btn {
+.focus-sprint-btn {
   flex: 1 1 0;
-  align-self: stretch;
+  font-family: inherit;
+  font-size: 0.9rem;
+  padding: 9px 6px;
+  background: transparent;
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
   white-space: nowrap;
+  transition: all var(--transition-base);
 }
 
-#sprint-go {
-  flex: 1 1 100%;
-  align-self: stretch;
-  font-weight: 600;
+.focus-sprint-btn:hover {
+  background: var(--color-hover);
+}
+
+.focus-sprint-btn.active {
+  background: var(--color-primary);
+  color: var(--color-on-accent);
+  border-color: var(--color-primary);
+}
+
+.focus-sprint-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
 }
 
 .dialog-neutral {
