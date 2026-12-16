@@ -36,6 +36,10 @@ const { send, errors, ws } = await connect();
 await send('Runtime.enable');
 await send('Log.enable');
 await send('Page.enable');
+ws.addEventListener('message', (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true });
+});
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 
 const evaluate = async (expr) => {
@@ -201,6 +205,72 @@ await send('Page.navigate', { url: 'http://localhost:8123/index.html' });
 await sleep(1200);
 const resumed = await evaluate(`({ running: !!active.find(t => t.timerStartedAt), badge: !!document.querySelector('[data-action="timer-open"]') })`);
 check('running session survives reload', resumed.running === true && resumed.badge === true, JSON.stringify(resumed));
+
+// ── export round-trip: timer fields survive export + full import ──
+const fs = await import('node:fs');
+fs.mkdirSync('/tmp/dl', { recursive: true });
+for (const f of fs.readdirSync('/tmp/dl')) fs.unlinkSync(`/tmp/dl/${f}`);
+await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: '/tmp/dl' });
+// give the running task a banked session + cycle time so the export has variety
+await evaluate(`(async () => { const t = active.find(t => t.timerStartedAt); if (t) { t.sessions = [{ startedAt: Date.now() - 3600e3, ms: 3600e3 }]; t.timeSpentMs = 600e3; await dbPut(t); } return true; })()`);
+await evaluate(`document.getElementById('settings-btn').click()`);
+await sleep(200);
+await evaluate(`document.getElementById('export-data').click()`);
+let exported = null;
+for (let i = 0; i < 40 && !exported; i++) {
+  await sleep(250);
+  const f = fs.readdirSync('/tmp/dl').find(f => f.startsWith('todo-app-export-'));
+  if (f) exported = JSON.parse(fs.readFileSync(`/tmp/dl/${f}`, 'utf8'));
+}
+check('export file produced', exported !== null);
+const expTodo = exported && exported.todos.find(t => t.text === 'Persist me');
+check('export carries timer fields', expTodo && typeof expTodo.timerStartedAt === 'number' && expTodo.timeSpentMs === 600e3 && Array.isArray(expTodo.sessions) && expTodo.sessions.length === 1, JSON.stringify(expTodo && { s: expTodo.sessions, m: expTodo.timeSpentMs }));
+// open the focus view so we can also verify a running session resumes after import
+await evaluate(`document.getElementById('settings-dialog').close(); document.querySelector('[data-action="timer-open"]').click(); true`);
+await sleep(200);
+// import the exported file back (full restore)
+await evaluate(`document.getElementById('settings-btn').click(); true`);
+await sleep(200);
+const doc = await send('DOM.getDocument');
+const q = await send('DOM.querySelector', { nodeId: doc.result.root.nodeId, selector: '#import-data' });
+await send('DOM.setFileInputFiles', { nodeId: q.result.nodeId, files: [`/tmp/dl/${fs.readdirSync('/tmp/dl').find(f => f.startsWith('todo-app-export-'))}`] });
+await sleep(400);
+await evaluate(`document.getElementById('confirm-ok').click()`);
+await sleep(800);
+const afterImport = await evaluate(`(() => {
+  const t = active.find(t => t.text === 'Persist me');
+  return t ? { sessions: t.sessions.length, ms: t.timeSpentMs, running: !!t.timerStartedAt, viewHidden: document.getElementById('focus-view').hidden } : 'missing';
+})()`);
+check('full import restores timer fields + running session', afterImport.sessions === 1 && afterImport.ms === 600e3 && afterImport.running === true, JSON.stringify(afterImport));
+const badge1 = await evaluate(`document.querySelector('[data-action="timer-open"]')?.textContent || ''`);
+await sleep(1300);
+const badge2 = await evaluate(`document.querySelector('[data-action="timer-open"]')?.textContent || ''`);
+check('tick resumes after import (badge advances)', badge1 !== badge2 && /\d/.test(badge1), `${badge1} -> ${badge2}`);
+
+// ── legacy import: running timer in file, stale focus view must close, tick resumes ──
+fs.writeFileSync('/tmp/dl/legacy.json', JSON.stringify({
+  active: [{ text: 'Legacy task', createdAt: Date.now(), repeat: '', importance: 'medium', deadline: null, duration: 30, notes: '', subtasks: [], attachments: [], completed: 0, completedAt: null, deleted: 0, deletedAt: null, profileId: 1, timeSpentMs: 600e3, sessions: [{ startedAt: Date.now() - 7200e3, ms: 1200e3 }], timerStartedAt: Date.now() - 600e3 }],
+  completed: [], deleted: []
+}));
+await evaluate(`document.getElementById('settings-btn').click(); true`);
+await sleep(200);
+const doc2 = await send('DOM.getDocument');
+const q2 = await send('DOM.querySelector', { nodeId: doc2.result.root.nodeId, selector: '#import-data' });
+await send('DOM.setFileInputFiles', { nodeId: q2.result.nodeId, files: ['/tmp/dl/legacy.json'] });
+await sleep(400);
+await evaluate(`document.getElementById('confirm-ok').click()`);
+await sleep(800);
+const afterLegacy = await evaluate(`(() => {
+  const t = active.find(t => t.text === 'Legacy task');
+  return t ? { running: !!t.timerStartedAt, viewHidden: document.getElementById('focus-view').hidden, badge: document.querySelector('[data-action="timer-open"]')?.textContent || '' } : 'missing';
+})()`);
+// badge shows the whole cycle: banked 10m + running 10m = 20:00
+check('legacy import: running session + stale view closed', afterLegacy.running === true && afterLegacy.viewHidden === true && /⏱ 20:0\d/.test(afterLegacy.badge), JSON.stringify(afterLegacy));
+const lb1 = afterLegacy.badge;
+await sleep(1300);
+const lb2 = await evaluate(`document.querySelector('[data-action="timer-open"]')?.textContent || ''`);
+check('legacy import: tick resumes', lb1 !== lb2, `${lb1} -> ${lb2}`);
+await shot('10-after-legacy-import');
 
 // ── themes on focus view ──
 await evaluate(`document.querySelector('[data-action="timer-open"]').click()`);

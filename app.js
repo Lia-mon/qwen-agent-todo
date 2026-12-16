@@ -3351,6 +3351,10 @@ async function importLegacyData(data) {
     completed = completedArr;
     deleted = deletedArr;
     render();
+    // Imported todos get fresh ids, so any open focus view is stale — close
+    // it and resume the 1s tick if the imported data has a running session.
+    closeFocusView();
+    syncFocusTick();
     alert('Data imported successfully!');
   } catch (err) {
     console.error('Import failed:', err);

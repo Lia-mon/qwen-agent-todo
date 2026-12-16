@@ -172,7 +172,7 @@ Per-task focus tracking with a full-screen focus view. One timer runs app-wide a
 - **Cycle vs history** — `timeSpentMs` is the current cycle and resets on completion / re-emergence (mirroring `repeatStack`); `sessions` is permanent per-task history. The focus view shows a derived all-time line (`All-time: 6h 40m · 14 sessions`) — totals are always computed, never stored, so nothing can drift.
 - **One at a time** — starting a second timer asks to confirm stopping the first (custom confirm dialog, shows the running task's elapsed).
 - **Card indicator** — a pulsing `⏱ 12:04` badge in the card meta shows the live session; clicking it re-opens the focus view. Closing the view (button or Escape) keeps the session running; the 1s tick (`syncFocusTick`) only runs while a session exists.
-- **Persistence** — all three fields ride the todo record through IndexedDB, export/import, and profile switches; a running session resumes (tick restarts) on load or profile return. Trashing a task banks its session rather than leaving it running invisibly.
+- **Persistence** — all three fields ride the todo record through IndexedDB, export/import, and profile switches; a running session resumes (tick restarts) on load or profile return. Trashing a task banks its session rather than leaving it running invisibly. Import paths re-sync focus state after wiping/replacing tasks (imported todos get fresh ids, so any open focus view is stale and the 1s tick is restarted if the imported data carries a running session).
 
 ### Urgency System
 
