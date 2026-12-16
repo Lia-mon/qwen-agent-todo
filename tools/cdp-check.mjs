@@ -217,9 +217,11 @@ await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').cl
 await sleep(300);
 const sprintCleared = await evaluate(`(() => {
   const t = active.find(t => t.text === 'Sprint task');
-  return { sprintMs: t.sprintTargetMs ?? null, btnActive: document.querySelector('.focus-sprint-btn[data-sprint="10"]').classList.contains('active'), elapsed: document.getElementById('focus-elapsed').textContent };
+  return { sprintMs: t.sprintTargetMs ?? null, btnActive: document.querySelector('.focus-sprint-btn[data-sprint="10"]').classList.contains('active'), elapsed: document.getElementById('focus-elapsed').textContent, barWidth: document.getElementById('focus-progress-fill').style.width, target: document.getElementById('focus-target').textContent };
 })()`);
 check('re-click clears sprint override, clock resumes at session time', sprintCleared.sprintMs === null && sprintCleared.btnActive === false && /^5:0\d$/.test(sprintCleared.elapsed), JSON.stringify(sprintCleared));
+// no sprint → the bar mirrors the details bar: whole instance (20m banked + 5m running) of 30m
+check('plain bar reflects the instance total (25m of 30m)', parseFloat(sprintCleared.barWidth) > 80 && parseFloat(sprintCleared.barWidth) <= 100 && !/🏃/.test(sprintCleared.target) && /30m planned/.test(sprintCleared.target), JSON.stringify(sprintCleared));
 await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`); // set again for the stop check
 await sleep(200);
 await evaluate(`document.getElementById('focus-stop').click()`);

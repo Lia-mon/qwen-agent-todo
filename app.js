@@ -2043,14 +2043,19 @@ function updateFocusUI() {
   focusInstanceEl.hidden = banked <= 0;
   focusInstanceEl.textContent = banked > 0 ? `Task total: ${formatClock(focusElapsed(todo, now))}` : '';
   const durationMs = cycleTargetMs(todo);
+  // Bar semantics: a sprint bar counts the (restarted) session clock against
+  // the sprint target; otherwise it mirrors the details bar — the whole
+  // instance (banked + running) against the planned duration.
+  const sprintActive = Boolean(todo.sprintTargetMs);
+  const barElapsed = sprintActive ? elapsed : focusElapsed(todo, now);
   if (durationMs) {
     focusProgress.hidden = false;
     focusTarget.hidden = false;
-    focusFill.style.width = (Math.min(elapsed / durationMs, 1) * 100).toFixed(1) + '%';
-    focusFill.classList.toggle('over', elapsed > durationMs);
-    const sprintTag = todo.sprintTargetMs ? '🏃 ' : '';
-    focusTarget.textContent = elapsed > durationMs
-      ? `${sprintTag}${formatInterval(durationMs)} planned · +${formatInterval(elapsed - durationMs)} over`
+    focusFill.style.width = (Math.min(barElapsed / durationMs, 1) * 100).toFixed(1) + '%';
+    focusFill.classList.toggle('over', barElapsed > durationMs);
+    const sprintTag = sprintActive ? '🏃 ' : '';
+    focusTarget.textContent = barElapsed > durationMs
+      ? `${sprintTag}${formatInterval(durationMs)} planned · +${formatInterval(barElapsed - durationMs)} over`
       : `${sprintTag}${formatInterval(durationMs)} planned`;
     document.querySelectorAll('.focus-sprint-btn').forEach(btn => {
       btn.classList.toggle('active', todo.sprintTargetMs === Number(btn.dataset.sprint) * 60000);
