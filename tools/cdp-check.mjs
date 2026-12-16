@@ -306,6 +306,42 @@ const afterOverdue = await evaluate(`(() => {
 })()`);
 check('overdue completed by-deadline re-emerges as fresh cycle', afterOverdue.bucket === 'active' && afterOverdue.interval === 7 * 24 * 3600 * 1000 && afterOverdue.ms === 0 && afterOverdue.sessions === 1 && afterOverdue.nextFuture === true, JSON.stringify(afterOverdue));
 
+// ── invalid full backups: no-profile backup refused; unknown-profile tasks skipped ──
+await evaluate(`window.__alerts = []; window.alert = (m) => { window.__alerts.push(String(m)); }; true`);
+const stateBefore = await evaluate(`active.length + completed.length + deleted.length`);
+fs.writeFileSync('/tmp/dl/noprofiles.json', JSON.stringify({ version: 1, type: 'all', todos: [{ text: 'Ghost', profileId: 99, completed: 0, deleted: 0, createdAt: Date.now() }] }));
+await evaluate(`document.getElementById('settings-dialog').close(); document.getElementById('settings-btn').click(); true`);
+await sleep(200);
+const doc4 = await send('DOM.getDocument');
+const q4 = await send('DOM.querySelector', { nodeId: doc4.result.root.nodeId, selector: '#import-data' });
+await send('DOM.setFileInputFiles', { nodeId: q4.result.nodeId, files: ['/tmp/dl/noprofiles.json'] });
+await sleep(400);
+await evaluate(`document.getElementById('confirm-ok').click()`);
+await sleep(600);
+const afterBad = await evaluate(`JSON.stringify({ alerts: window.__alerts, state: active.length + completed.length + deleted.length })`);
+const badRes = JSON.parse(afterBad);
+check('backup without profiles refused, data intact', badRes.alerts.some(a => /no profiles/i.test(a)) && badRes.state === stateBefore, afterBad);
+
+fs.writeFileSync('/tmp/dl/orphan.json', JSON.stringify({
+  version: 1, type: 'all',
+  profiles: [{ id: 1, name: 'Default' }],
+  todos: [
+    { text: 'Valid import', profileId: 1, repeat: '', importance: 'medium', completed: 0, deleted: 0, createdAt: Date.now() },
+    { text: 'Ghost', profileId: 99, completed: 0, deleted: 0, createdAt: Date.now() }
+  ]
+}));
+await evaluate(`document.getElementById('settings-dialog').close(); document.getElementById('settings-btn').click(); true`);
+await sleep(200);
+const doc5 = await send('DOM.getDocument');
+const q5 = await send('DOM.querySelector', { nodeId: doc5.result.root.nodeId, selector: '#import-data' });
+await send('DOM.setFileInputFiles', { nodeId: q5.result.nodeId, files: ['/tmp/dl/orphan.json'] });
+await sleep(400);
+await evaluate(`document.getElementById('confirm-ok').click()`);
+await sleep(800);
+const afterOrphan = await evaluate(`JSON.stringify({ alerts: window.__alerts, texts: active.map(t => t.text), ghost: [...active, ...completed, ...deleted].some(t => t.text === 'Ghost') })`);
+const orRes = JSON.parse(afterOrphan);
+check('orphan task skipped, valid task imported', orRes.texts.includes('Valid import') && !orRes.ghost && orRes.alerts.some(a => /skipped/.test(a)), afterOrphan);
+
 // ── errors ──
 check('no page/console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 

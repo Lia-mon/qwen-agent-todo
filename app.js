@@ -3259,9 +3259,20 @@ async function importProfileFile(data) {
  */
 async function restoreAllData(data) {
   if (!(await showConfirm('Importing will replace ALL profiles and tasks. Continue?', true))) return;
+  // Validate BEFORE wiping: a backup with no profiles would destroy
+  // everything and leave nothing to restore.
+  const profilesIn = (Array.isArray(data.profiles) ? data.profiles : []).filter(p => p && p.id != null);
+  if (profilesIn.length === 0) {
+    alert('Invalid backup — it contained no profiles. Nothing was changed.');
+    return;
+  }
   try {
+    const knownIds = new Set(profilesIn.map(p => p.id));
     const prepared = [];
+    let orphans = 0;
     for (const todo of data.todos || []) {
+      // Tasks whose profile isn't in the backup would be invisible orphans.
+      if (!knownIds.has(todo.profileId)) { orphans++; continue; }
       const { id, ...todoWithoutId } = todo;
       prepared.push({
         ...todoWithoutId,
@@ -3275,7 +3286,7 @@ async function restoreAllData(data) {
     const profilesStore = tx.objectStore(PROFILES_STORE_NAME);
     todosStore.clear();
     profilesStore.clear();
-    for (const profile of data.profiles || []) {
+    for (const profile of profilesIn) {
       profilesStore.put({ id: profile.id, name: profile.name });
     }
     for (const todo of prepared) {
@@ -3289,11 +3300,12 @@ async function restoreAllData(data) {
     const profiles = await dbGetProfiles();
     const next = profiles.find(p => p.id === currentProfileId) || profiles[0];
     if (!next) {
+      // Unreachable after the pre-wipe guard; kept as a safety net.
       alert('The backup contained no profiles.');
       return;
     }
     await activateProfile(next.id);
-    alert('Data imported successfully!');
+    alert(`Data imported successfully!${orphans ? ` (${orphans} task(s) skipped — unknown profile)` : ''}`);
   } catch (err) {
     console.error('Import failed:', err);
     alert('Failed to import data.');
