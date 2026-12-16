@@ -281,6 +281,31 @@ for (const theme of ['girly', 'gothic', 'farm']) {
   await shot(`09-theme-${theme}`);
 }
 
+// ── full import: completed overdue by-deadline re-emerges as a fresh cycle ──
+// (the re-emergence pass moves it back to active and resets the focus cycle;
+// session history survives — documented behaviour, pinned here so it can't
+// silently change and look like an import bug again)
+fs.writeFileSync('/tmp/dl/overdue.json', JSON.stringify({
+  version: 1, type: 'all', exportedAt: new Date().toISOString(),
+  profiles: [{ id: 1, name: 'Default' }],
+  todos: [{ text: 'Overdue BD', repeat: 'by-deadline', repeatIntervalMs: 7 * 24 * 3600 * 1000, importance: 'high', deadlineStr: '2026-12-20', duration: 30, notes: '', subtasks: [], attachments: [], completed: 1, completedAt: Date.now() - 2 * 86400e3, deleted: 0, deletedAt: null, profileId: 1, nextRepeatDate: Date.now() - 86400e3, timeSpentMs: 40 * 60 * 1000, sessions: [{ startedAt: Date.now() - 3 * 86400e3, ms: 3600e3 }] }]
+}));
+await evaluate(`document.getElementById('settings-btn').click(); true`);
+await sleep(200);
+const doc3 = await send('DOM.getDocument');
+const q3 = await send('DOM.querySelector', { nodeId: doc3.result.root.nodeId, selector: '#import-data' });
+await send('DOM.setFileInputFiles', { nodeId: q3.result.nodeId, files: ['/tmp/dl/overdue.json'] });
+await sleep(400);
+await evaluate(`document.getElementById('confirm-ok').click()`);
+await sleep(800);
+const afterOverdue = await evaluate(`(() => {
+  const t = active.find(t => t.text === 'Overdue BD');
+  const c = completed.find(t => t.text === 'Overdue BD');
+  const x = t || c;
+  return x ? { bucket: t ? 'active' : 'completed', interval: x.repeatIntervalMs, ms: x.timeSpentMs, sessions: x.sessions.length, nextFuture: x.nextRepeatDate > Date.now() } : 'missing';
+})()`);
+check('overdue completed by-deadline re-emerges as fresh cycle', afterOverdue.bucket === 'active' && afterOverdue.interval === 7 * 24 * 3600 * 1000 && afterOverdue.ms === 0 && afterOverdue.sessions === 1 && afterOverdue.nextFuture === true, JSON.stringify(afterOverdue));
+
 // ── errors ──
 check('no page/console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 
