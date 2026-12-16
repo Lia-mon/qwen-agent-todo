@@ -167,6 +167,31 @@
             <button id="sfx-test" class="settings-action-btn">Play chime</button>
             </div>
             <p class="setting-hint">Soft chimes when you complete a task, start a focus session, or finish a sprint.</p>
+            <div class="setting-row">
+            <span>Complete a task</span>
+            <div class="sfx-custom-btns">
+            <button class="settings-action-btn" data-sfx-upload="complete">Upload clip</button>
+            <button class="settings-action-btn danger" data-sfx-clear="complete" hidden>Reset</button>
+            </div>
+            <input type="file" accept="audio/*" data-sfx-input="complete" hidden>
+            </div>
+            <div class="setting-row">
+            <span>Start a focus session</span>
+            <div class="sfx-custom-btns">
+            <button class="settings-action-btn" data-sfx-upload="start">Upload clip</button>
+            <button class="settings-action-btn danger" data-sfx-clear="start" hidden>Reset</button>
+            </div>
+            <input type="file" accept="audio/*" data-sfx-input="start" hidden>
+            </div>
+            <div class="setting-row">
+            <span>Finish a sprint</span>
+            <div class="sfx-custom-btns">
+            <button class="settings-action-btn" data-sfx-upload="sprint">Upload clip</button>
+            <button class="settings-action-btn danger" data-sfx-clear="sprint" hidden>Reset</button>
+            </div>
+            <input type="file" accept="audio/*" data-sfx-input="sprint" hidden>
+            </div>
+            <p class="setting-hint">Upload your own clips (MP3 or any audio format) to replace the built-in chimes. Clips are stored on this device only — they aren't included in exports.</p>
         </div>
         <div id="settings-trash" class="settings-tab-content">
             <ul id="settings-deleted-list"></ul>

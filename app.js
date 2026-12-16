@@ -146,13 +146,16 @@ const filtersPanel = document.querySelector('.filters');
 const DB_NAME = 'TodoAppDB';
 
 /** @type {number} */
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 /** @type {string} */
 const STORE_NAME = 'todos';
 
 /** @type {string} */
 const PROFILES_STORE_NAME = 'profiles';
+
+/** @type {string} */
+const SFX_STORE_NAME = 'sfx';
 
 /** @type {IDBDatabase | null} */
 let db = null;
@@ -319,6 +322,12 @@ function onUpgradeNeeded(event) {
 
   if (oldVersion < 3) {
     migrateToV3(event.target.transaction);
+  }
+
+  if (oldVersion < 4) {
+    if (!database.objectStoreNames.contains(SFX_STORE_NAME)) {
+      database.createObjectStore(SFX_STORE_NAME, { keyPath: 'id' });
+    }
   }
 }
 
@@ -1901,6 +1910,49 @@ function sfxEnabled() {
   return JSON.parse(localStorage.getItem('sfxEnabled') || 'true');
 }
 
+// The three events that can make a sound — used for the palette, the
+// settings UI, and validation of stored custom clips.
+const SFX_EVENTS = [
+  { id: 'complete', label: 'Complete a task' },
+  { id: 'start', label: 'Start a focus session' },
+  { id: 'sprint', label: 'Finish a sprint' },
+];
+
+/** Custom user-uploaded clips: eventId -> HTMLAudio element (object URL). */
+const sfxPlayers = {};
+/** eventId -> original file name, for the settings UI. */
+const sfxNames = {};
+
+/** Stores a custom clip (Blob + name) for an event in IndexedDB. */
+function sfxStorePut(entry) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SFX_STORE_NAME, 'readwrite');
+    tx.objectStore(SFX_STORE_NAME).put(entry);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** Reads all stored custom clips. */
+function sfxStoreGetAll() {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SFX_STORE_NAME, 'readonly');
+    const req = tx.objectStore(SFX_STORE_NAME).getAll();
+    tx.oncomplete = () => resolve(req.result || []);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** Removes a stored custom clip. */
+function sfxStoreDelete(id) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SFX_STORE_NAME, 'readwrite');
+    tx.objectStore(SFX_STORE_NAME).delete(id);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 /** Lazily-created AudioContext — only exists once the first sound plays. */
 let sfxCtx = null;
 
@@ -1959,19 +2011,84 @@ const SFX = {
   },
 };
 
-/** Plays a named sound effect if enabled. Silently no-ops without Web Audio. */
-function playSfx(name) {
-  if (!sfxEnabled()) return;
+/**
+ * Plays an event's sound: the user's custom clip if one is set, otherwise
+ * the synthesized palette. Fire-and-forget — never throws.
+ */
+function playEventSound(name) {
+  const custom = sfxPlayers[name];
+  if (custom) {
+    try { custom.currentTime = 0; custom.play().catch(() => {}); } catch { /* ignore */ }
+    return;
+  }
   const ctx = getSfxCtx();
   if (!ctx || !SFX[name]) return;
   try { SFX[name](ctx); } catch { /* audio must never break app logic */ }
 }
 
-/** Plays the completion chime regardless of the toggle (Settings preview). */
+/** Plays a named sound effect if enabled. Silently no-ops without Web Audio. */
+function playSfx(name) {
+  if (!sfxEnabled()) return;
+  playEventSound(name);
+}
+
+/** Plays the completion sound regardless of the toggle (Settings preview). */
 function previewSfx() {
-  const ctx = getSfxCtx();
-  if (!ctx) return;
-  try { SFX.complete(ctx); } catch { /* ignore */ }
+  playEventSound('complete');
+}
+
+/** Loads any stored custom clips into playable Audio elements (called at init). */
+async function initSfxPlayers() {
+  if (!db) return;
+  let entries = [];
+  try { entries = await sfxStoreGetAll(); } catch { return; }
+  for (const e of entries) {
+    if (!e || !SFX_EVENTS.some(ev => ev.id === e.id) || !(e.blob instanceof Blob)) continue;
+    sfxPlayers[e.id] = new Audio(URL.createObjectURL(e.blob));
+    sfxNames[e.id] = e.name || '';
+  }
+  renderSfxControls();
+}
+
+/** Saves an uploaded clip for an event, persists it, and previews it once. */
+async function setCustomSfx(eventId, file) {
+  if (!file || !(file.type || '').startsWith('audio/')) {
+    alert('That file doesn\u2019t look like audio.');
+    return;
+  }
+  try {
+    await sfxStorePut({ id: eventId, blob: file, name: file.name });
+  } catch {
+    alert('Could not save the audio clip.');
+    return;
+  }
+  if (sfxPlayers[eventId]) URL.revokeObjectURL(sfxPlayers[eventId].src);
+  sfxPlayers[eventId] = new Audio(URL.createObjectURL(file));
+  sfxNames[eventId] = file.name;
+  renderSfxControls();
+  playEventSound(eventId); // instant feedback
+}
+
+/** Removes an event's custom clip, falling back to the synth sound. */
+async function clearCustomSfx(eventId) {
+  try { await sfxStoreDelete(eventId); } catch { /* keep UI consistent anyway */ }
+  if (sfxPlayers[eventId]) URL.revokeObjectURL(sfxPlayers[eventId].src);
+  delete sfxPlayers[eventId];
+  delete sfxNames[eventId];
+  renderSfxControls();
+}
+
+/** Syncs the custom-audio buttons with what's currently stored. */
+function renderSfxControls() {
+  SFX_EVENTS.forEach(({ id }) => {
+    const upload = document.querySelector(`[data-sfx-upload="${id}"]`);
+    const clear = document.querySelector(`[data-sfx-clear="${id}"]`);
+    if (!upload || !clear) return;
+    const has = Boolean(sfxPlayers[id]);
+    upload.textContent = has ? 'Replace clip' : 'Upload clip';
+    upload.title = has && sfxNames[id] ? sfxNames[id] : '';
+    clear.hidden = !has;
+  });
 }
 
 // ── Focus Timer ─────────────────────────────────────────────
@@ -3643,6 +3760,7 @@ async function resolveCurrentProfile() {
 async function init() {
   await openDB();
   await ensureStore();
+  await initSfxPlayers();
   currentProfileId = await resolveCurrentProfile();
   const reemergeResult = await runScheduledReemergence();
   ({ active, completed, deleted } = await dbGet(currentProfileId));
@@ -3674,6 +3792,19 @@ async function init() {
   document.getElementById('sfx-toggle')?.addEventListener('change', toggleSfx);
   if (document.getElementById('sfx-toggle')) document.getElementById('sfx-toggle').checked = sfxEnabled();
   document.getElementById('sfx-test')?.addEventListener('click', previewSfx);
+  document.querySelectorAll('[data-sfx-upload]').forEach(btn => {
+    btn.addEventListener('click', () => document.querySelector(`[data-sfx-input="${btn.dataset.sfxUpload}"]`)?.click());
+  });
+  document.querySelectorAll('[data-sfx-input]').forEach(input => {
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (file) setCustomSfx(input.dataset.sfxInput, file);
+      input.value = '';
+    });
+  });
+  document.querySelectorAll('[data-sfx-clear]').forEach(btn => {
+    btn.addEventListener('click', () => clearCustomSfx(btn.dataset.sfxClear));
+  });
   document.getElementById('clear-notif-history')?.addEventListener('click', () => {
     localStorage.removeItem(NOTIF_HISTORY_KEY);
     renderNotifHistory();

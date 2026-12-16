@@ -394,6 +394,52 @@ const afterOrphan = await evaluate(`JSON.stringify({ alerts: window.__alerts, te
 const orRes = JSON.parse(afterOrphan);
 check('orphan task skipped, valid task imported', orRes.texts.includes('Valid import') && !orRes.ghost && orRes.alerts.some(a => /skipped/.test(a)), afterOrphan);
 
+// ── custom sfx clips ──
+// Real (silent) tiny WAV so playback doesn't log decode errors.
+const sfxSetup = await evaluate(`(async () => {
+  const sampleRate = 8000, samples = 8;
+  const buf = new ArrayBuffer(44 + samples * 2);
+  const dv = new DataView(buf);
+  const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); dv.setUint32(4, 36 + samples * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, sampleRate, true); dv.setUint32(32, 2, true); ws(36, 'data');
+  dv.setUint32(40, samples * 2, true);
+  const file = new File([new Blob([buf], { type: 'audio/wav' })], 'beep.wav', { type: 'audio/wav' });
+  await setCustomSfx('complete', file);
+  const up = document.querySelector('[data-sfx-upload="complete"]');
+  const clear = document.querySelector('[data-sfx-clear="complete"]');
+  return {
+    label: up.textContent, title: up.title,
+    clearShown: !clear.hidden, hasPlayer: Boolean(sfxPlayers.complete),
+    stored: (await sfxStoreGetAll()).map(e => e.name),
+  };
+})()`);
+check('custom clip uploaded: UI + store updated',
+  sfxSetup.label === 'Replace clip' && sfxSetup.title === 'beep.wav' && sfxSetup.clearShown === true && sfxSetup.hasPlayer === true && sfxSetup.stored.join() === 'beep.wav',
+  JSON.stringify(sfxSetup));
+
+// survives reload (initSfxPlayers loads from IndexedDB)
+await send('Page.navigate', { url: 'http://localhost:8123/index.html' });
+await sleep(1200);
+const sfxAfterReload = await evaluate(`({
+  hasPlayer: Boolean(sfxPlayers.complete),
+  label: document.querySelector('[data-sfx-upload="complete"]').textContent,
+  clearShown: !document.querySelector('[data-sfx-clear="complete"]').hidden,
+})`);
+check('custom clip survives reload', sfxAfterReload.hasPlayer === true && sfxAfterReload.label === 'Replace clip' && sfxAfterReload.clearShown === true, JSON.stringify(sfxAfterReload));
+
+const sfxCleared = await evaluate(`(async () => {
+  await clearCustomSfx('complete');
+  return {
+    hasPlayer: Boolean(sfxPlayers.complete),
+    label: document.querySelector('[data-sfx-upload="complete"]').textContent,
+    clearShown: !document.querySelector('[data-sfx-clear="complete"]').hidden,
+    stored: (await sfxStoreGetAll()).length,
+  };
+})()`);
+check('reset restores synth, store emptied', sfxCleared.hasPlayer === false && sfxCleared.label === 'Upload clip' && sfxCleared.clearShown === false && sfxCleared.stored === 0, JSON.stringify(sfxCleared));
+
 // ── errors ──
 check('no page/console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 
