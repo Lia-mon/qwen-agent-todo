@@ -1296,294 +1296,291 @@ function revokeTodoUrls(el) {
  * @param {'active' | 'completed' | 'deleted'} view - Which section this belongs to
  * @returns {HTMLElement}
  */
-function buildItem(todo, view) {
+/** Creates a badge span with a class, text, and optional title. */
+function makeBadge(className, text, title = null) {
+  const badge = document.createElement('span');
+  badge.className = className;
+  badge.textContent = text;
+  if (title) badge.title = title;
+  return badge;
+}
+
+/** Builds a row's meta line: importance, plus (task rows) urgency, repeat,
+ *  deadline and timer badges. Trashed rows keep importance + repeat only. */
+function buildItemMeta(todo, view, now) {
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.appendChild(makeBadge(`badge importance-${todo.importance}`, todo.importance));
+
+  if (view === 'active') {
+    const urgency = calculateUrgency(todo.deadline, todo.duration);
+    meta.appendChild(makeBadge(`badge urgency-${urgency}`, urgency.charAt(0).toUpperCase() + urgency.slice(1)));
+  }
+
+  if (todo.repeat) {
+    meta.appendChild(makeBadge('badge repeatable', repeatBadgeText(todo),
+      todo.repeat === 'by-deadline' ? `Repeats every ${formatInterval(todo.repeatIntervalMs)}` : null));
+  }
+
+  if (view === 'deleted') return meta;
+
+  if (todo.deadline) {
+    const remaining = todo.deadline - now;
+    const dlBadge = makeBadge('badge deadline', remaining <= 0 ? 'Overdue' : formatRemaining(remaining));
+    dlBadge.dataset.deadline = todo.deadline;
+    meta.appendChild(dlBadge);
+  }
+
+  if (todo.timerStartedAt) {
+    const tmBadge = buildTimerBadge(todo);
+    tmBadge.textContent = '⏱ ' + formatClock(sessionElapsed(todo, now));
+    meta.appendChild(tmBadge);
+  }
+  return meta;
+}
+
+/** What a row's extras panel would show — computed once, shared by the
+ *  action-badge row and the panel itself. */
+function collectRowExtras(todo) {
+  const hasNotes = Boolean(todo.notes);
+  const hasSubtasks = Boolean(todo.subtasks && todo.subtasks.length);
+  const hasAttachments = Boolean(todo.attachments && todo.attachments.length);
+  const images = imageAttachments(todo);
+  const doneCount = todo.subtasks ? todo.subtasks.filter(s => s.done).length : 0;
+  // Focus section is worth showing when a duration gives the bar a target,
+  // or any focus time/history exists.
+  const hasFocusInfo = Boolean(todo.duration) || Boolean(todo.sessions && todo.sessions.length) || todo.timeSpentMs > 0 || Boolean(todo.timerStartedAt);
+  return { hasNotes, hasSubtasks, hasAttachments, images, doneCount, hasFocusInfo,
+    showPanel: hasNotes || hasSubtasks || images.length > 0 || hasFocusInfo };
+}
+
+/** Builds the collapsible extras panel: notes, subtasks, image grid, focus stats. */
+function buildExtrasPanel(todo, info) {
+  const extras = document.createElement('div');
+  extras.className = 'task-extras';
+
+  if (info.hasNotes) {
+    const notesSection = document.createElement('div');
+    notesSection.className = 'extras-section';
+    const notesHeading = document.createElement('div');
+    notesHeading.className = 'extras-heading';
+    notesHeading.textContent = 'Notes';
+    const notesText = document.createElement('div');
+    notesText.className = 'notes-text';
+    notesText.textContent = todo.notes;
+    notesSection.append(notesHeading, notesText);
+    extras.appendChild(notesSection);
+  }
+
+  if (info.hasSubtasks) {
+    const stSection = document.createElement('div');
+    stSection.className = 'extras-section subtasks-section';
+    const stHeading = document.createElement('div');
+    stHeading.className = 'extras-heading';
+    stHeading.textContent = `Subtasks (${info.doneCount}/${todo.subtasks.length})`;
+    const stList = document.createElement('ul');
+    stList.className = 'subtask-list';
+    for (const st of todo.subtasks) {
+      const stItem = document.createElement('li');
+      stItem.className = 'subtask-item' + (st.done ? ' done' : '');
+      stItem.dataset.action = 'toggle-subtask';
+      stItem.dataset.id = todo.id;
+      stItem.dataset.subtaskId = st.id;
+      stItem.title = st.done ? 'Mark as not done' : 'Mark as done';
+      const stCheck = document.createElement('span');
+      stCheck.className = 'subtask-check';
+      stCheck.textContent = st.done ? '✓' : '○';
+      const stText = document.createElement('span');
+      stText.className = 'subtask-text';
+      stText.textContent = st.text;
+      stItem.append(stCheck, stText);
+      stList.appendChild(stItem);
+    }
+    stSection.append(stHeading, stList);
+    extras.appendChild(stSection);
+  }
+
+  if (info.images.length > 0) {
+    const imgSection = document.createElement('div');
+    imgSection.className = 'extras-section';
+    const imgHeading = document.createElement('div');
+    imgHeading.className = 'extras-heading';
+    imgHeading.textContent = `Images (${info.images.length})`;
+    const imgGrid = document.createElement('div');
+    imgGrid.className = 'image-grid';
+    const urls = [];
+    for (const att of info.images) {
+      const img = document.createElement('img');
+      const url = URL.createObjectURL(att.blob);
+      urls.push(url);
+      img.src = url;
+      img.alt = att.name;
+      img.loading = 'lazy';
+      imgGrid.appendChild(img);
+    }
+    extras._urls = urls; // caller moves these onto the <li> for revocation
+    imgSection.append(imgHeading, imgGrid);
+    extras.appendChild(imgSection);
+  }
+
+  if (info.hasFocusInfo) {
+    const fSection = document.createElement('div');
+    fSection.className = 'extras-section focus-section';
+    const fHeading = document.createElement('div');
+    fHeading.className = 'extras-heading';
+    fHeading.textContent = 'Focus';
+    const fBody = document.createElement('div');
+    fBody.className = 'focus-stats';
+    const fCycle = document.createElement('div');
+    fCycle.className = 'focus-cycle';
+    const fBar = document.createElement('div');
+    fBar.className = 'focus-bar';
+    const fFill = document.createElement('div');
+    fFill.className = 'focus-bar-fill';
+    fBar.appendChild(fFill);
+    const fAllTime = document.createElement('div');
+    fAllTime.className = 'focus-alltime';
+    fBody.append(fCycle, fBar, fAllTime);
+    fSection.append(fHeading, fBody);
+    fillFocusStats(todo, fBody);
+    extras.appendChild(fSection);
+  }
+
+  return extras;
+}
+
+/** Builds a trashed row: struck-through text, badges, Restore / Delete Forever. */
+function buildTrashBody(li, todo) {
+  const textArea = document.createElement('div');
+  textArea.className = 'text-area';
+
+  const textEl = document.createElement('span');
+  textEl.className = 'text';
+  textEl.textContent = todo.text;
+  textEl.style.textDecoration = 'line-through';
+
+  textArea.append(textEl, buildItemMeta(todo, 'deleted', Date.now()));
+  textArea.appendChild(buildTimestamps(todo));
+
+  const actionsDiv = document.createElement('div');
+  actionsDiv.className = 'trash-actions';
+
+  const restoreBtn = document.createElement('button');
+  restoreBtn.className = 'trash-btn restore-btn';
+  restoreBtn.dataset.action = 'restore';
+  restoreBtn.dataset.id = todo.id;
+  restoreBtn.textContent = 'Restore';
+
+  const permDeleteBtn = document.createElement('button');
+  permDeleteBtn.className = 'trash-btn perm-delete-btn';
+  permDeleteBtn.dataset.action = 'perm-delete';
+  permDeleteBtn.dataset.id = todo.id;
+  permDeleteBtn.textContent = 'Delete Forever';
+
+  actionsDiv.append(restoreBtn, permDeleteBtn);
+  li.append(textArea, actionsDiv);
+}
+
+/** Builds an active/completed row: checkbox, text + meta, actions, extras. */
+function buildTaskBody(li, todo, view) {
   const now = Date.now();
+
+  const checkbox = document.createElement('div');
+  checkbox.className = 'checkbox';
+  checkbox.dataset.action = 'toggle';
+  checkbox.dataset.id = todo.id;
+
+  const textArea = document.createElement('div');
+  textArea.className = 'text-area';
+
+  const textEl = document.createElement('span');
+  textEl.className = 'text';
+  textEl.textContent = todo.text;
+
+  if (todo.repeatStack > 0) {
+    // Stacked cycles shown on the title: total cycles owed (missed + current)
+    const stackCount = document.createElement('span');
+    stackCount.className = 'stack-count';
+    stackCount.textContent = `x ${todo.repeatStack + 1}`;
+    stackCount.title = `${todo.repeatStack} missed cycle${todo.repeatStack > 1 ? 's' : ''} stacked — complete to clear`;
+    textEl.appendChild(stackCount);
+  }
+
+  textArea.append(textEl, buildItemMeta(todo, view, now));
+  textArea.appendChild(buildTimestamps(todo));
+
+  // Right-side extras: plain badges + Details expand button + Edit button
+  const info = collectRowExtras(todo);
+
+  const actions = document.createElement('div');
+  actions.className = 'item-actions';
+
+  if (info.hasNotes) {
+    const noteBadge = makeBadge('badge note', '', 'Notes');
+    noteBadge.innerHTML = ICON_NOTE;
+    actions.appendChild(noteBadge);
+  }
+
+  if (info.hasSubtasks) {
+    actions.appendChild(makeBadge('badge subtasks', `${info.doneCount}/${todo.subtasks.length}`,
+      `${info.doneCount} of ${todo.subtasks.length} subtasks done`));
+  }
+
+  if (info.hasAttachments) {
+    const parts = [];
+    if (todo.attachments.length - info.images.length > 0) parts.push(ICON_PAPERCLIP);
+    if (info.images.length > 0) parts.push(`${ICON_IMAGE} ${info.images.length}`);
+    const attBadge = makeBadge('badge attachments', '');
+    attBadge.innerHTML = parts.join(' ');
+    attBadge.title = info.images.length > 0
+      ? 'View images in Details'
+      : todo.attachments.map(a => a.name).join(', ');
+    actions.appendChild(attBadge);
+  }
+
+  if (info.showPanel) {
+    const expandBtn = document.createElement('button');
+    expandBtn.className = 'item-action expand-btn';
+    expandBtn.textContent = 'Details';
+    expandBtn.dataset.action = 'expand-extras';
+    expandBtn.dataset.id = todo.id;
+    expandBtn.setAttribute('aria-expanded', 'false');
+    actions.appendChild(expandBtn);
+  }
+
+  const editBtn = document.createElement('button');
+  editBtn.className = 'item-action edit-btn';
+  editBtn.textContent = 'Edit';
+  editBtn.dataset.action = 'edit';
+  editBtn.dataset.id = todo.id;
+  actions.appendChild(editBtn);
+
+  const timerRunning = Boolean(todo.timerStartedAt);
+  const timerBtn = document.createElement('button');
+  timerBtn.className = 'item-action timer-btn' + (timerRunning ? ' running' : '');
+  timerBtn.textContent = timerRunning ? 'Stop' : 'Start';
+  timerBtn.title = timerRunning ? 'Stop focus timer' : 'Start focus timer';
+  timerBtn.dataset.action = 'timer-toggle';
+  timerBtn.dataset.id = todo.id;
+  actions.appendChild(timerBtn);
+
+  li.append(checkbox, textArea, actions);
+
+  if (info.showPanel) {
+    const extras = buildExtrasPanel(todo, info);
+    if (extras._urls) { li._urls = extras._urls; delete extras._urls; }
+    li.appendChild(extras);
+  }
+}
+
+function buildItem(todo, view) {
   const li = document.createElement('li');
   li.className = `todo-item${view === 'completed' ? ' completed' : ''}${view === 'deleted' ? ' trash-item' : ''}`;
   li.dataset.id = todo.id;
-
-  if (view === 'deleted') {
-    const textArea = document.createElement('div');
-    textArea.className = 'text-area';
-
-    const textEl = document.createElement('span');
-    textEl.className = 'text';
-    textEl.textContent = todo.text;
-    textEl.style.textDecoration = 'line-through';
-
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-
-    const impBadge = document.createElement('span');
-    impBadge.className = `badge importance-${todo.importance}`;
-    impBadge.textContent = todo.importance;
-    meta.appendChild(impBadge);
-
-    if (todo.repeat) {
-      const repBadge = document.createElement('span');
-      repBadge.className = 'badge repeatable';
-      repBadge.textContent = repeatBadgeText(todo);
-      if (todo.repeat === 'by-deadline') repBadge.title = `Repeats every ${formatInterval(todo.repeatIntervalMs)}`;
-      meta.appendChild(repBadge);
-    }
-
-    textArea.append(textEl, meta);
-    textArea.appendChild(buildTimestamps(todo));
-
-    const actionsDiv = document.createElement('div');
-    actionsDiv.className = 'trash-actions';
-
-    const restoreBtn = document.createElement('button');
-    restoreBtn.className = 'trash-btn restore-btn';
-    restoreBtn.dataset.action = 'restore';
-    restoreBtn.dataset.id = todo.id;
-    restoreBtn.textContent = 'Restore';
-
-    const permDeleteBtn = document.createElement('button');
-    permDeleteBtn.className = 'trash-btn perm-delete-btn';
-    permDeleteBtn.dataset.action = 'perm-delete';
-    permDeleteBtn.dataset.id = todo.id;
-    permDeleteBtn.textContent = 'Delete Forever';
-
-    actionsDiv.append(restoreBtn, permDeleteBtn);
-    li.append(textArea, actionsDiv);
-  } else {
-    const checkbox = document.createElement('div');
-    checkbox.className = 'checkbox';
-    checkbox.dataset.action = 'toggle';
-    checkbox.dataset.id = todo.id;
-
-    const textArea = document.createElement('div');
-    textArea.className = 'text-area';
-
-    const textEl = document.createElement('span');
-    textEl.className = 'text';
-    textEl.textContent = todo.text;
-
-    if (todo.repeatStack > 0) {
-      // Stacked cycles shown on the title: total cycles owed (missed + current)
-      const stackCount = document.createElement('span');
-      stackCount.className = 'stack-count';
-      stackCount.textContent = `x ${todo.repeatStack + 1}`;
-      stackCount.title = `${todo.repeatStack} missed cycle${todo.repeatStack > 1 ? 's' : ''} stacked — complete to clear`;
-      textEl.appendChild(stackCount);
-    }
-
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-
-    const impBadge = document.createElement('span');
-    impBadge.className = `badge importance-${todo.importance}`;
-    impBadge.textContent = todo.importance;
-    meta.appendChild(impBadge);
-
-    if (view === 'active') {
-      const emBadge = document.createElement('span');
-      const taskUrgency = calculateUrgency(todo.deadline, todo.duration);
-      emBadge.className = `badge urgency-${taskUrgency}`;
-      emBadge.textContent = taskUrgency.charAt(0).toUpperCase() + taskUrgency.slice(1);
-      meta.appendChild(emBadge);
-    }
-
-    if (todo.repeat) {
-      const repBadge = document.createElement('span');
-      repBadge.className = 'badge repeatable';
-      repBadge.textContent = repeatBadgeText(todo);
-      if (todo.repeat === 'by-deadline') repBadge.title = `Repeats every ${formatInterval(todo.repeatIntervalMs)}`;
-      meta.appendChild(repBadge);
-    }
-
-    if (todo.deadline) {
-      const dlBadge = document.createElement('span');
-      dlBadge.className = 'badge deadline';
-      dlBadge.dataset.deadline = todo.deadline;
-      const remaining = todo.deadline - now;
-      dlBadge.textContent = remaining <= 0 ? 'Overdue' : formatRemaining(remaining);
-      meta.appendChild(dlBadge);
-    }
-
-    if (todo.timerStartedAt) {
-      const tmBadge = document.createElement('span');
-      tmBadge.className = 'badge timer-running';
-      tmBadge.dataset.action = 'timer-open';
-      tmBadge.dataset.id = todo.id;
-      tmBadge.textContent = '⏱ ' + formatClock(sessionElapsed(todo, now));
-      tmBadge.title = 'Focus timer running — click to open';
-      meta.appendChild(tmBadge);
-    }
-
-    textArea.append(textEl, meta);
-    textArea.appendChild(buildTimestamps(todo));
-
-    // Right-side extras: plain badges + Details expand button + Edit button
-    const hasNotes = Boolean(todo.notes);
-    const hasSubtasks = Boolean(todo.subtasks && todo.subtasks.length);
-    const hasAttachments = Boolean(todo.attachments && todo.attachments.length);
-    const images = imageAttachments(todo);
-    const doneCount = todo.subtasks ? todo.subtasks.filter(s => s.done).length : 0;
-    // Focus section is worth showing when a duration gives the bar a target,
-    // or any focus time/history exists.
-    const hasFocusInfo = Boolean(todo.duration) || Boolean(todo.sessions && todo.sessions.length) || todo.timeSpentMs > 0 || Boolean(todo.timerStartedAt);
-    const showExtras = hasNotes || hasSubtasks || images.length > 0 || hasFocusInfo;
-
-    const actions = document.createElement('div');
-    actions.className = 'item-actions';
-
-    if (hasNotes) {
-      const noteBadge = document.createElement('span');
-      noteBadge.className = 'badge note';
-      noteBadge.innerHTML = ICON_NOTE;
-      noteBadge.title = 'Notes';
-      actions.appendChild(noteBadge);
-    }
-
-    if (hasSubtasks) {
-      const stBadge = document.createElement('span');
-      stBadge.className = 'badge subtasks';
-      stBadge.textContent = `${doneCount}/${todo.subtasks.length}`;
-      stBadge.title = `${doneCount} of ${todo.subtasks.length} subtasks done`;
-      actions.appendChild(stBadge);
-    }
-
-    if (hasAttachments) {
-      const attBadge = document.createElement('span');
-      attBadge.className = 'badge attachments';
-      const parts = [];
-      if (todo.attachments.length - images.length > 0) parts.push(ICON_PAPERCLIP);
-      if (images.length > 0) parts.push(`${ICON_IMAGE} ${images.length}`);
-      attBadge.innerHTML = parts.join(' ');
-      attBadge.title = images.length > 0
-        ? 'View images in Details'
-        : todo.attachments.map(a => a.name).join(', ');
-      actions.appendChild(attBadge);
-    }
-
-    if (showExtras) {
-      const expandBtn = document.createElement('button');
-      expandBtn.className = 'item-action expand-btn';
-      expandBtn.textContent = 'Details';
-      expandBtn.dataset.action = 'expand-extras';
-      expandBtn.dataset.id = todo.id;
-      expandBtn.setAttribute('aria-expanded', 'false');
-      actions.appendChild(expandBtn);
-    }
-
-    const editBtn = document.createElement('button');
-    editBtn.className = 'item-action edit-btn';
-    editBtn.textContent = 'Edit';
-    editBtn.dataset.action = 'edit';
-    editBtn.dataset.id = todo.id;
-    actions.appendChild(editBtn);
-
-    const timerRunning = Boolean(todo.timerStartedAt);
-    const timerBtn = document.createElement('button');
-    timerBtn.className = 'item-action timer-btn' + (timerRunning ? ' running' : '');
-    timerBtn.textContent = timerRunning ? 'Stop' : 'Start';
-    timerBtn.title = timerRunning ? 'Stop focus timer' : 'Start focus timer';
-    timerBtn.dataset.action = 'timer-toggle';
-    timerBtn.dataset.id = todo.id;
-    actions.appendChild(timerBtn);
-
-    li.append(checkbox, textArea, actions);
-
-    if (showExtras) {
-      const extras = document.createElement('div');
-      extras.className = 'task-extras';
-
-      if (hasNotes) {
-        const notesSection = document.createElement('div');
-        notesSection.className = 'extras-section';
-        const notesHeading = document.createElement('div');
-        notesHeading.className = 'extras-heading';
-        notesHeading.textContent = 'Notes';
-        const notesText = document.createElement('div');
-        notesText.className = 'notes-text';
-        notesText.textContent = todo.notes;
-        notesSection.append(notesHeading, notesText);
-        extras.appendChild(notesSection);
-      }
-
-      if (hasSubtasks) {
-        const stSection = document.createElement('div');
-        stSection.className = 'extras-section subtasks-section';
-        const stHeading = document.createElement('div');
-        stHeading.className = 'extras-heading';
-        stHeading.textContent = `Subtasks (${doneCount}/${todo.subtasks.length})`;
-        const stList = document.createElement('ul');
-        stList.className = 'subtask-list';
-        for (const st of todo.subtasks) {
-          const stItem = document.createElement('li');
-          stItem.className = 'subtask-item' + (st.done ? ' done' : '');
-          stItem.dataset.action = 'toggle-subtask';
-          stItem.dataset.id = todo.id;
-          stItem.dataset.subtaskId = st.id;
-          stItem.title = st.done ? 'Mark as not done' : 'Mark as done';
-          const stCheck = document.createElement('span');
-          stCheck.className = 'subtask-check';
-          stCheck.textContent = st.done ? '✓' : '○';
-          const stText = document.createElement('span');
-          stText.className = 'subtask-text';
-          stText.textContent = st.text;
-          stItem.append(stCheck, stText);
-          stList.appendChild(stItem);
-        }
-        stSection.append(stHeading, stList);
-        extras.appendChild(stSection);
-      }
-
-      if (images.length > 0) {
-        const imgSection = document.createElement('div');
-        imgSection.className = 'extras-section';
-        const imgHeading = document.createElement('div');
-        imgHeading.className = 'extras-heading';
-        imgHeading.textContent = `Images (${images.length})`;
-        const imgGrid = document.createElement('div');
-        imgGrid.className = 'image-grid';
-        const urls = [];
-        for (const att of images) {
-          const img = document.createElement('img');
-          const url = URL.createObjectURL(att.blob);
-          urls.push(url);
-          img.src = url;
-          img.alt = att.name;
-          img.loading = 'lazy';
-          imgGrid.appendChild(img);
-        }
-        li._urls = urls;
-        imgSection.append(imgHeading, imgGrid);
-        extras.appendChild(imgSection);
-      }
-
-      if (hasFocusInfo) {
-        const fSection = document.createElement('div');
-        fSection.className = 'extras-section focus-section';
-        const fHeading = document.createElement('div');
-        fHeading.className = 'extras-heading';
-        fHeading.textContent = 'Focus';
-        const fBody = document.createElement('div');
-        fBody.className = 'focus-stats';
-        const fCycle = document.createElement('div');
-        fCycle.className = 'focus-cycle';
-        const fBar = document.createElement('div');
-        fBar.className = 'focus-bar';
-        const fFill = document.createElement('div');
-        fFill.className = 'focus-bar-fill';
-        fBar.appendChild(fFill);
-        const fAllTime = document.createElement('div');
-        fAllTime.className = 'focus-alltime';
-        fBody.append(fCycle, fBar, fAllTime);
-        fSection.append(fHeading, fBody);
-        fillFocusStats(todo, fBody);
-        extras.appendChild(fSection);
-      }
-
-      li.appendChild(extras);
-    }
-  }
-
+  if (view === 'deleted') buildTrashBody(li, todo);
+  else buildTaskBody(li, todo, view);
   return li;
 }
-
 /**
  * Builds a timestamps div for a todo item.
  * Shared between active/completed and deleted branches of buildItem.
@@ -1967,15 +1964,8 @@ function bankRunningSession(todo, now = Date.now()) {
   delete todo.sprintStartedAt;
 }
 
-/** Current-cycle target: a sprint override if set, else the planned duration. */
-function cycleTargetMs(todo) {
-  return todo.sprintTargetMs || (todo.duration ? getDurationMs(todo.duration) : null);
-}
-
-/** Starts (or, with another running, swaps to) a focus session on a task.
- *  @param {Object} todo - The task to focus on.
- *  @param {number} [sprintMs] - Optional one-cycle target override (🏃 sprint); omit for a normal start. */
-async function startFocusTimer(todo, sprintMs = null) {
+/** Starts (or, with another running, swaps to) a focus session on a task. */
+async function startFocusTimer(todo) {
   if (!todo || todo.timerStartedAt) return;
   const running = findRunningTimer();
   if (running) {
@@ -1987,9 +1977,9 @@ async function startFocusTimer(todo, sprintMs = null) {
     await stopFocusTimer(running);
   }
   todo.timerStartedAt = Date.now();
+  // A fresh session starts clean: no sprint target, no restarted clock.
+  delete todo.sprintTargetMs;
   delete todo.sprintStartedAt;
-  if (sprintMs > 0) todo.sprintTargetMs = sprintMs;
-  else delete todo.sprintTargetMs;
   await dbPut(todo);
   updateTimerButtons();
   openFocusView(todo);
@@ -2035,19 +2025,19 @@ function updateFocusUI() {
   if (!todo || !todo.timerStartedAt) { closeFocusView(); syncFocusTick(); return; }
   const now = Date.now();
   const elapsed = sessionElapsed(todo, now);
+  const totalElapsed = focusElapsed(todo, now);
   focusName.textContent = todo.text;
   focusElapsedEl.textContent = formatClock(elapsed);
   // Small line under the clock: this task's total for the current instance
   // (banked cycle time + running session). Hidden when nothing is banked yet.
-  const banked = todo.timeSpentMs || 0;
-  focusInstanceEl.hidden = banked <= 0;
-  focusInstanceEl.textContent = banked > 0 ? `Task total: ${formatClock(focusElapsed(todo, now))}` : '';
-  const durationMs = cycleTargetMs(todo);
+  focusInstanceEl.hidden = !(todo.timeSpentMs > 0);
+  focusInstanceEl.textContent = `Task total: ${formatClock(totalElapsed)}`;
   // Bar semantics: a sprint bar counts the (restarted) session clock against
   // the sprint target; otherwise it mirrors the details bar — the whole
   // instance (banked + running) against the planned duration.
   const sprintActive = Boolean(todo.sprintTargetMs);
-  const barElapsed = sprintActive ? elapsed : focusElapsed(todo, now);
+  const barElapsed = sprintActive ? elapsed : totalElapsed;
+  const durationMs = sprintActive ? todo.sprintTargetMs : (todo.duration ? getDurationMs(todo.duration) : null);
   if (durationMs) {
     focusProgress.hidden = false;
     focusTarget.hidden = false;
@@ -2066,6 +2056,16 @@ function updateFocusUI() {
   }
 }
 
+/** Builds the ⏱ "timer running" badge element for a task card. */
+function buildTimerBadge(todo) {
+  const badge = document.createElement('span');
+  badge.className = 'badge timer-running';
+  badge.dataset.action = 'timer-open';
+  badge.dataset.id = String(todo.id);
+  badge.title = 'Focus timer running — click to open';
+  return badge;
+}
+
 /** Syncs card buttons/badges with running state (structural changes). */
 function updateTimerButtons() {
   const now = Date.now();
@@ -2082,11 +2082,7 @@ function updateTimerButtons() {
     let badge = li.querySelector('.badge.timer-running');
     if (running) {
       if (!badge) {
-        badge = document.createElement('span');
-        badge.className = 'badge timer-running';
-        badge.dataset.action = 'timer-open';
-        badge.dataset.id = String(todo.id);
-        badge.title = 'Focus timer running — click to open';
+        badge = buildTimerBadge(todo);
         const meta = li.querySelector('.meta');
         if (meta) meta.appendChild(badge);
       }
@@ -3129,6 +3125,15 @@ async function serializeAttachments(attachments) {
  * @param {Object[]} attachments
  * @returns {Promise<Object[]>}
  */
+/** Drops the autoincrement id and revives attachments, ready for a store write.
+ *  @param {Object} todo - Todo as read from a backup.
+ *  @param {Object} [extra] - Extra fields to set (e.g. profileId).
+ *  @returns {Promise<Object>} */
+async function prepareTodoForWrite(todo, extra = null) {
+  const { id, ...rest } = todo;
+  return { ...rest, ...(extra || {}), attachments: await deserializeAttachments(todo.attachments) };
+}
+
 async function deserializeAttachments(attachments) {
   const out = [];
   for (const att of attachments || []) {
@@ -3275,11 +3280,7 @@ async function importProfileFile(data) {
   try {
     const prepared = [];
     for (const todo of data.todos || []) {
-      const { id, ...todoWithoutId } = todo;
-      prepared.push({
-        ...todoWithoutId,
-        attachments: await deserializeAttachments(todo.attachments)
-      });
+      prepared.push(await prepareTodoForWrite(todo));
     }
     // Profile + tasks in one transaction so a failed import rolls back cleanly
     await new Promise((resolve, reject) => {
@@ -3323,11 +3324,7 @@ async function restoreAllData(data) {
     for (const todo of data.todos || []) {
       // Tasks whose profile isn't in the backup would be invisible orphans.
       if (!knownIds.has(todo.profileId)) { orphans++; continue; }
-      const { id, ...todoWithoutId } = todo;
-      prepared.push({
-        ...todoWithoutId,
-        attachments: await deserializeAttachments(todo.attachments)
-      });
+      prepared.push(await prepareTodoForWrite(todo));
     }
     // Wipe + write in one transaction; profile ids are kept so the
     // tasks' profileId references stay valid.
@@ -3373,12 +3370,7 @@ async function importLegacyData(data) {
     for (const arr of [data.active, data.completed, data.deleted]) {
       if (Array.isArray(arr)) {
         for (const todo of arr) {
-          const { id, ...todoWithoutId } = todo;
-          prepared.push({
-            ...todoWithoutId,
-            profileId: currentProfileId,
-            attachments: await deserializeAttachments(todo.attachments)
-          });
+          prepared.push(await prepareTodoForWrite(todo, { profileId: currentProfileId }));
         }
       }
     }
