@@ -96,9 +96,9 @@ const focusState = await evaluate(`(() => {
   return { shown: !v.hidden, name: document.getElementById('focus-name').textContent, elapsed: document.getElementById('focus-elapsed').textContent, target: document.getElementById('focus-target').textContent, sprintBtns: [...document.querySelectorAll('.focus-sprint-btn')].map(b => b.textContent.trim()) };
 })()`);
 check('focus view opens on Start', focusState.shown === true, JSON.stringify(focusState));
-check('focus view has 🏃 5/10/20 sprint buttons', focusState.sprintBtns.length === 3
-  && focusState.sprintBtns.some(b => /🏃 5 min/.test(b)) && focusState.sprintBtns.some(b => /🏃 10 min/.test(b))
-  && focusState.sprintBtns.some(b => /🏃 20 min/.test(b)),
+check('focus view has 5/10/20 min sprint buttons', focusState.sprintBtns.length === 3
+  && focusState.sprintBtns.some(b => /^5 min$/.test(b)) && focusState.sprintBtns.some(b => /^10 min$/.test(b))
+  && focusState.sprintBtns.some(b => /^20 min 🏃$/.test(b)),
   JSON.stringify(focusState.sprintBtns));
 check('task name shown', /Write documentation/.test(focusState.name), focusState.name);
 await shot('02-focus-view');
