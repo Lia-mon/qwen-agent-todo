@@ -19,6 +19,7 @@
  * @property {number} repeatStack - Count of crossed cycles stacked while the task was still active (0 when none)
  * @property {number | null} [timerStartedAt] - Unix timestamp of the running focus session (only one app-wide); absent/null when idle
  * @property {number} [sprintTargetMs] - One-cycle target override (🏃 sprint button); cleared when the session banks
+ * @property {number} [sprintStartedAt] - Timestamp of the last sprint pick; restarts the visible session clock from 0
  * @property {number} [timeSpentMs] - Milliseconds accumulated in the current focus cycle (reset on completion / re-emergence)
  * @property {Array<{startedAt: number, ms: number}>} [sessions] - Banked focus sessions; permanent history, survives cycle resets
  * @property {number} profileId - ID of the profile this todo belongs to
@@ -1406,7 +1407,7 @@ function buildItem(todo, view) {
       tmBadge.className = 'badge timer-running';
       tmBadge.dataset.action = 'timer-open';
       tmBadge.dataset.id = todo.id;
-      tmBadge.textContent = '⏱ ' + formatClock(focusElapsed(todo, now));
+      tmBadge.textContent = '⏱ ' + formatClock(sessionElapsed(todo, now));
       tmBadge.title = 'Focus timer running — click to open';
       meta.appendChild(tmBadge);
     }
@@ -1912,7 +1913,6 @@ const focusElapsedEl = document.getElementById('focus-elapsed');
 const focusProgress = document.getElementById('focus-progress');
 const focusFill = document.getElementById('focus-progress-fill');
 const focusTarget = document.getElementById('focus-target');
-const focusAllTimeEl = document.getElementById('focus-alltime');
 
 /** Finds a todo by id across active and completed lists. */
 function findTodoById(id) {
@@ -1939,6 +1939,13 @@ function focusElapsed(todo, now = Date.now()) {
   return (todo.timeSpentMs || 0) + (todo.timerStartedAt ? now - todo.timerStartedAt : 0);
 }
 
+/** Visible session clock: since the session start, or since the last sprint
+ *  pick (a sprint restarts the clock from 0). Banking still uses timerStartedAt. */
+function sessionElapsed(todo, now = Date.now()) {
+  if (!todo.timerStartedAt) return 0;
+  return now - (todo.sprintStartedAt || todo.timerStartedAt);
+}
+
 /** All-time total: every banked session plus the running session. */
 function focusAllTime(todo, now = Date.now()) {
   const logged = (todo.sessions || []).reduce((sum, s) => sum + s.ms, 0);
@@ -1956,6 +1963,7 @@ function bankRunningSession(todo, now = Date.now()) {
   todo.timerStartedAt = null;
   // The sprint target belonged to the session that just ended.
   delete todo.sprintTargetMs;
+  delete todo.sprintStartedAt;
 }
 
 /** Current-cycle target: a sprint override if set, else the planned duration. */
@@ -1978,6 +1986,7 @@ async function startFocusTimer(todo, sprintMs = null) {
     await stopFocusTimer(running);
   }
   todo.timerStartedAt = Date.now();
+  delete todo.sprintStartedAt;
   if (sprintMs > 0) todo.sprintTargetMs = sprintMs;
   else delete todo.sprintTargetMs;
   await dbPut(todo);
@@ -2024,7 +2033,7 @@ function updateFocusUI() {
   const todo = findTodoById(focusTodoId);
   if (!todo || !todo.timerStartedAt) { closeFocusView(); syncFocusTick(); return; }
   const now = Date.now();
-  const elapsed = focusElapsed(todo, now);
+  const elapsed = sessionElapsed(todo, now);
   focusName.textContent = todo.text;
   focusElapsedEl.textContent = formatClock(elapsed);
   const durationMs = cycleTargetMs(todo);
@@ -2044,11 +2053,6 @@ function updateFocusUI() {
     focusProgress.hidden = true;
     focusTarget.hidden = true;
   }
-  const sessions = todo.sessions || [];
-  const allTime = focusAllTime(todo, now);
-  focusAllTimeEl.textContent = allTime > 0
-    ? `All-time: ${formatInterval(allTime)} · ${sessions.length} session${sessions.length === 1 ? '' : 's'}`
-    : '';
 }
 
 /** Syncs card buttons/badges with running state (structural changes). */
@@ -2075,7 +2079,7 @@ function updateTimerButtons() {
         const meta = li.querySelector('.meta');
         if (meta) meta.appendChild(badge);
       }
-      badge.textContent = '⏱ ' + formatClock(focusElapsed(todo, now));
+      badge.textContent = '⏱ ' + formatClock(sessionElapsed(todo, now));
     } else if (badge) {
       badge.remove();
     }
@@ -2100,7 +2104,8 @@ function fillFocusStats(todo, body) {
   const fillEl = body.querySelector('.focus-bar-fill');
   const allTimeEl = body.querySelector('.focus-alltime');
   const elapsed = focusElapsed(todo, now);
-  const durationMs = cycleTargetMs(todo);
+  // Details show the task's planned cycle, not an in-session sprint override.
+  const durationMs = todo.duration ? getDurationMs(todo.duration) : null;
 
   if (cycleEl) {
     cycleEl.textContent = durationMs
@@ -2147,8 +2152,13 @@ document.querySelectorAll('.focus-sprint-btn').forEach(btn => {
     const todo = findTodoById(focusTodoId);
     if (!todo || !todo.timerStartedAt) return;
     const ms = Number(btn.dataset.sprint) * 60 * 1000;
-    if (todo.sprintTargetMs === ms) delete todo.sprintTargetMs; // re-click clears
-    else todo.sprintTargetMs = ms;
+    if (todo.sprintTargetMs === ms) {
+      delete todo.sprintTargetMs; // re-click clears
+      delete todo.sprintStartedAt;
+    } else {
+      todo.sprintTargetMs = ms;
+      todo.sprintStartedAt = Date.now(); // visible clock restarts from 0
+    }
     await dbPut(todo);
     updateFocusUI();
   });

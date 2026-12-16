@@ -1983,12 +1983,6 @@ html.row-lines #completed-list > li:nth-child(even) {
   display: none;
 }
 
-.focus-alltime {
-  min-height: 1em;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
-}
-
 .focus-controls {
   display: flex;
   flex-direction: column;

@@ -195,28 +195,35 @@ await evaluate(`
 await sleep(400);
 await evaluate(clickInItem('timer-toggle', 'Sprint task'));
 await sleep(300);
+check('focus view has no all-time line', await evaluate(`document.getElementById('focus-alltime') === null && !document.querySelector('#focus-view .focus-alltime')`));
+// backdate the session 5m + bank 20m of cycle history: the modal clock tracks
+// this session only (5:00, not 25:00) — banked time belongs to the details panel.
+await evaluate(`(async () => { const t = active.find(t => t.text === 'Sprint task'); t.timerStartedAt = Date.now() - 5*60*1000; t.timeSpentMs = 1200e3; await dbPut(t); updateFocusUI(); })()`);
+await sleep(150);
+const sprintStart = await evaluate(`({ elapsed: document.getElementById('focus-elapsed').textContent, badge: (document.querySelector('.timer-running') || {}).textContent })`);
+check('session clock ignores banked cycle time', /^5:0\d$/.test(sprintStart.elapsed) && /⏱ 5:0\d/.test(String(sprintStart.badge)), JSON.stringify(sprintStart));
 await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`);
 await sleep(300);
 const sprintState = await evaluate(`(() => {
   const t = active.find(t => t.text === 'Sprint task');
   const btn = document.querySelector('.focus-sprint-btn[data-sprint="10"]');
-  return { running: !!t.timerStartedAt, sprintMs: t.sprintTargetMs, target: document.getElementById('focus-target').textContent, barVisible: !document.getElementById('focus-progress').hidden, btnActive: btn.classList.contains('active') };
+  return { running: !!t.timerStartedAt, sprintMs: t.sprintTargetMs, target: document.getElementById('focus-target').textContent, barVisible: !document.getElementById('focus-progress').hidden, btnActive: btn.classList.contains('active'), elapsed: document.getElementById('focus-elapsed').textContent };
 })()`);
-check('🏃 10 min sets sprint target + highlights', sprintState.running === true && sprintState.sprintMs === 600e3 && /🏃 10m planned/.test(sprintState.target) && sprintState.barVisible === true && sprintState.btnActive === true, JSON.stringify(sprintState));
+check('🏃 10 min sets sprint target, restarts clock at 0, highlights', sprintState.running === true && sprintState.sprintMs === 600e3 && /🏃 10m planned/.test(sprintState.target) && sprintState.barVisible === true && sprintState.btnActive === true && /^0:0\d$/.test(sprintState.elapsed), JSON.stringify(sprintState));
 await shot('07b-sprint-focus');
 await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`); // re-click → clear
 await sleep(300);
 const sprintCleared = await evaluate(`(() => {
   const t = active.find(t => t.text === 'Sprint task');
-  return { sprintMs: t.sprintTargetMs ?? null, target: document.getElementById('focus-target').textContent, btnActive: document.querySelector('.focus-sprint-btn[data-sprint="10"]').classList.contains('active') };
+  return { sprintMs: t.sprintTargetMs ?? null, btnActive: document.querySelector('.focus-sprint-btn[data-sprint="10"]').classList.contains('active'), elapsed: document.getElementById('focus-elapsed').textContent };
 })()`);
-check('re-click clears sprint override', sprintCleared.sprintMs === null && sprintCleared.btnActive === false, JSON.stringify(sprintCleared));
+check('re-click clears sprint override, clock resumes at session time', sprintCleared.sprintMs === null && sprintCleared.btnActive === false && /^5:0\d$/.test(sprintCleared.elapsed), JSON.stringify(sprintCleared));
 await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`); // set again for the stop check
 await sleep(200);
 await evaluate(`document.getElementById('focus-stop').click()`);
 await sleep(300);
-const afterSprintStop = await evaluate(`(() => { const t = active.find(t => t.text === 'Sprint task'); return { sprintMs: t.sprintTargetMs ?? null }; })()`);
-check('stopping clears the sprint target', afterSprintStop.sprintMs === null, JSON.stringify(afterSprintStop));
+const afterSprintStop = await evaluate(`(() => { const t = active.find(t => t.text === 'Sprint task'); return { sprintMs: t.sprintTargetMs ?? null, sprintStartedAt: t.sprintStartedAt ?? null, sessions: (t.sessions || []).length, bankedMs: t.timeSpentMs || 0 }; })()`);
+check('stopping clears sprint fields, banks the full continuous session', afterSprintStop.sprintMs === null && afterSprintStop.sprintStartedAt === null && afterSprintStop.sessions === 1 && afterSprintStop.bankedMs >= 20*60e3 + 5*60e3 - 5000, JSON.stringify(afterSprintStop));
 
 // ── bug sweep: clear all data while a session runs ──
 await evaluate(`document.getElementById('settings-btn').click()`);
@@ -305,8 +312,8 @@ const afterLegacy = await evaluate(`(() => {
   const t = active.find(t => t.text === 'Legacy task');
   return t ? { running: !!t.timerStartedAt, viewHidden: document.getElementById('focus-view').hidden, badge: document.querySelector('[data-action="timer-open"]')?.textContent || '' } : 'missing';
 })()`);
-// badge shows the whole cycle: banked 10m + running 10m = 20:00
-check('legacy import: running session + stale view closed', afterLegacy.running === true && afterLegacy.viewHidden === true && /⏱ 20:0\d/.test(afterLegacy.badge), JSON.stringify(afterLegacy));
+// badge shows the running session clock only: running 10m (banked 10m is details-panel territory)
+check('legacy import: running session + stale view closed', afterLegacy.running === true && afterLegacy.viewHidden === true && /⏱ 10:0\d/.test(afterLegacy.badge), JSON.stringify(afterLegacy));
 const lb1 = afterLegacy.badge;
 await sleep(1300);
 const lb2 = await evaluate(`document.querySelector('[data-action="timer-open"]')?.textContent || ''`);
