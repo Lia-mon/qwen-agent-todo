@@ -1924,6 +1924,39 @@ const sfxPlayers = {};
 const sfxNames = {};
 /** eventId -> pending cut-off timer (pause handle for trimmed clips). */
 const sfxCutTimers = {};
+/** eventId -> pending rAF handle for an in-progress fade-out. */
+const sfxFades = {};
+/** Clip fade-out length (ms). Clips ease down to silence over this. */
+const SFX_FADE_MS = 250;
+
+/**
+ * Eases a playing clip down to silence (quadratic curve) and resets it,
+ * restoring the user's volume for the next play. Fire-and-forget.
+ */
+function sfxFadeOut(name, player) {
+  const startVol = player.volume;
+  const t0 = performance.now();
+  const step = () => {
+    const k = Math.max(0, 1 - (performance.now() - t0) / SFX_FADE_MS);
+    try { player.volume = startVol * k * k; } catch { /* ignore */ }
+    if (k > 0 && !player.paused) { sfxFades[name] = requestAnimationFrame(step); return; }
+    sfxFades[name] = 0;
+    try { player.pause(); player.currentTime = 0; player.volume = startVol; } catch { /* ignore */ }
+  };
+  sfxFades[name] = requestAnimationFrame(step);
+}
+
+/** Schedules the ease-out for a clip playing to its natural end. */
+function sfxArmEndFade(name, player) {
+  const arm = () => {
+    const endMs = player.duration * 1000;
+    if (!Number.isFinite(endMs) || endMs <= 0) return;
+    clearTimeout(sfxCutTimers[name]);
+    sfxCutTimers[name] = setTimeout(() => sfxFadeOut(name, player), Math.max(0, endMs - SFX_FADE_MS));
+  };
+  if (player.readyState >= 1) arm();
+  else player.addEventListener('loadedmetadata', arm, { once: true });
+}
 
 /** Per-event tuning: volume (0–100) and cut-off length in seconds (0 = full clip). */
 function sfxPrefs() {
@@ -2033,19 +2066,25 @@ const SFX = {
 /**
  * Plays an event's sound: the user's custom clip if one is set, otherwise
  * the synthesized palette. Honors the per-event volume (both paths) and the
- * cut-off length (clips only; 0 = play the whole clip). Fire-and-forget.
+ * cut-off length (clips only; 0 = play the whole clip). Clips ease out over
+ * the last few ms instead of stopping dead. Fire-and-forget.
  */
 function playEventSound(name) {
   const { vol, dur } = sfxPref(name);
   const custom = sfxPlayers[name];
   if (custom) {
     clearTimeout(sfxCutTimers[name]);
+    cancelAnimationFrame(sfxFades[name]);
     try {
       custom.volume = Math.min(1, Math.max(0, vol / 100));
       custom.currentTime = 0;
       custom.play().catch(() => {});
       if (dur > 0) {
-        sfxCutTimers[name] = setTimeout(() => { custom.pause(); custom.currentTime = 0; }, dur * 1000);
+        // Ease out so the clip reaches silence right at the cut-off mark.
+        sfxCutTimers[name] = setTimeout(() => sfxFadeOut(name, custom),
+          Math.max(0, dur * 1000 - SFX_FADE_MS));
+      } else {
+        sfxArmEndFade(name, custom);
       }
     } catch { /* ignore */ }
     return;
@@ -2059,6 +2098,7 @@ function playEventSound(name) {
 function stopAllSfx() {
   for (const id of Object.keys(sfxPlayers)) {
     clearTimeout(sfxCutTimers[id]);
+    cancelAnimationFrame(sfxFades[id]);
     const player = sfxPlayers[id];
     try { player.pause(); player.currentTime = 0; } catch { /* ignore */ }
   }
@@ -2104,6 +2144,7 @@ async function setCustomSfx(eventId, file) {
   }
   if (sfxPlayers[eventId]) URL.revokeObjectURL(sfxPlayers[eventId].src);
   clearTimeout(sfxCutTimers[eventId]);
+  cancelAnimationFrame(sfxFades[eventId]);
   sfxPlayers[eventId] = new Audio(URL.createObjectURL(file));
   sfxNames[eventId] = file.name;
   renderSfxControls();
@@ -2113,6 +2154,7 @@ async function setCustomSfx(eventId, file) {
 async function clearCustomSfx(eventId) {
   try { await sfxStoreDelete(eventId); } catch { /* keep UI consistent anyway */ }
   clearTimeout(sfxCutTimers[eventId]);
+  cancelAnimationFrame(sfxFades[eventId]);
   if (sfxPlayers[eventId]) URL.revokeObjectURL(sfxPlayers[eventId].src);
   delete sfxPlayers[eventId];
   delete sfxNames[eventId];
