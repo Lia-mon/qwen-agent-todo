@@ -1894,6 +1894,86 @@ function updateTimers() {
  * Highlights the currently active filter buttons based on filter state.
  * @returns {void}
  */
+// ── Sound Effects ───────────────────────────────────────────
+
+/** Whether the user has enabled sound effects (Settings → Personalization). Default: on. */
+function sfxEnabled() {
+  return JSON.parse(localStorage.getItem('sfxEnabled') || 'true');
+}
+
+/** Lazily-created AudioContext — only exists once the first sound plays. */
+let sfxCtx = null;
+
+function getSfxCtx() {
+  const AC = typeof AudioContext !== 'undefined' ? AudioContext
+    : (typeof webkitAudioContext !== 'undefined' ? webkitAudioContext : null);
+  if (!AC) return null;
+  if (!sfxCtx) {
+    try { sfxCtx = new AC(); } catch { return null; }
+  }
+  // iOS/Safari may suspend the context until a user gesture; nudge it.
+  if (sfxCtx.state === 'suspended') sfxCtx.resume().catch(() => {});
+  return sfxCtx;
+}
+
+/**
+ * Plays one soft tone. Deliberately mellow: laptop and phone speakers are
+ * tiny, so everything is gentle sine/triangle with smooth envelopes.
+ */
+function sfxTone(ctx, { freq, at = 0, dur = 0.3, type = 'triangle', vol = 0.2 }) {
+  const t0 = ctx.currentTime + at;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.value = freq;
+  // Soft attack, smooth decay — no clicks, no harsh edges.
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.05);
+}
+
+/**
+ * The sound palette. Synthesized for now — each entry is a single call
+ * site, so swapping in real recordings (.mp3) later touches only here.
+ */
+const SFX = {
+  /** Task complete: gentle rising C-major arpeggio, a soft "ta-da". */
+  complete(ctx) {
+    sfxTone(ctx, { freq: 523.25, dur: 0.35 });
+    sfxTone(ctx, { freq: 659.25, at: 0.09, dur: 0.35 });
+    sfxTone(ctx, { freq: 783.99, at: 0.18, dur: 0.5 });
+  },
+  /** Focus session start: soft rising two-note "off we go". */
+  start(ctx) {
+    sfxTone(ctx, { freq: 440, type: 'sine', dur: 0.18, vol: 0.15 });
+    sfxTone(ctx, { freq: 659.25, at: 0.1, type: 'sine', dur: 0.3, vol: 0.15 });
+  },
+  /** Sprint finished: bright double bell — "ding-ding!". */
+  sprint(ctx) {
+    sfxTone(ctx, { freq: 880, type: 'sine', dur: 0.25, vol: 0.18 });
+    sfxTone(ctx, { freq: 880, at: 0.18, type: 'sine', dur: 0.4, vol: 0.18 });
+    sfxTone(ctx, { freq: 1318.51, at: 0.18, type: 'sine', dur: 0.4, vol: 0.06 }); // shimmer
+  },
+};
+
+/** Plays a named sound effect if enabled. Silently no-ops without Web Audio. */
+function playSfx(name) {
+  if (!sfxEnabled()) return;
+  const ctx = getSfxCtx();
+  if (!ctx || !SFX[name]) return;
+  try { SFX[name](ctx); } catch { /* audio must never break app logic */ }
+}
+
+/** Plays the completion chime regardless of the toggle (Settings preview). */
+function previewSfx() {
+  const ctx = getSfxCtx();
+  if (!ctx) return;
+  try { SFX.complete(ctx); } catch { /* ignore */ }
+}
+
 // ── Focus Timer ─────────────────────────────────────────────
 
 /** Sessions shorter than this are not banked (mis-click protection). */
@@ -1903,6 +1983,9 @@ const MIN_SESSION_MS = 30_000;
 let focusTodoId = null;
 /** @type {number | null} Id of the 1s tick interval while a session runs. */
 let focusTickId = null;
+
+// One-shot guard so a finished sprint chimes exactly once per sprint.
+let sprintChimed = false;
 
 const focusView = document.getElementById('focus-view');
 const focusName = document.getElementById('focus-name');
@@ -1984,6 +2067,7 @@ async function startFocusTimer(todo) {
   updateTimerButtons();
   openFocusView(todo);
   syncFocusTick();
+  playSfx('start');
 }
 
 /** Stops a task's running session, banking it if over the threshold. */
@@ -2007,6 +2091,8 @@ async function toggleFocusTimer(id) {
 /** Opens the full-screen focus view for a running task. */
 function openFocusView(todo) {
   focusTodoId = todo.id;
+  // If the sprint target was already passed before opening, don't chime retroactively.
+  sprintChimed = Boolean(todo.sprintTargetMs && sessionElapsed(todo) >= todo.sprintTargetMs);
   focusView.hidden = false;
   updateFocusUI();
 }
@@ -2014,6 +2100,7 @@ function openFocusView(todo) {
 /** Closes the focus view. The session keeps running. */
 function closeFocusView() {
   focusTodoId = null;
+  sprintChimed = false;
   focusView.hidden = true;
 }
 
@@ -2026,8 +2113,13 @@ function updateFocusUI() {
   const now = Date.now();
   const elapsed = sessionElapsed(todo, now);
   const totalElapsed = focusElapsed(todo, now);
+  const sprintActive = Boolean(todo.sprintTargetMs);
   focusName.textContent = todo.text;
-  focusElapsedEl.textContent = formatClock(elapsed);
+  // Sprint: the big clock counts DOWN from the target and clamps at 0:00 —
+  // the session itself keeps running (the card badge keeps counting up).
+  focusElapsedEl.textContent = sprintActive
+    ? formatClock(Math.max(0, todo.sprintTargetMs - elapsed))
+    : formatClock(elapsed);
   // Small line under the clock: this task's total for the current instance
   // (banked cycle time + running session). Hidden when nothing is banked yet.
   focusInstanceEl.hidden = !(todo.timeSpentMs > 0);
@@ -2035,7 +2127,11 @@ function updateFocusUI() {
   // Bar semantics: a sprint bar counts the (restarted) session clock against
   // the sprint target; otherwise it mirrors the details bar — the whole
   // instance (banked + running) against the planned duration.
-  const sprintActive = Boolean(todo.sprintTargetMs);
+  // Chime once, the moment the sprint clock reaches its target.
+  if (sprintActive && !sprintChimed && elapsed >= todo.sprintTargetMs) {
+    sprintChimed = true;
+    playSfx('sprint');
+  }
   const barElapsed = sprintActive ? elapsed : totalElapsed;
   const durationMs = sprintActive ? todo.sprintTargetMs : (todo.duration ? getDurationMs(todo.duration) : null);
   if (durationMs) {
@@ -2165,6 +2261,7 @@ document.querySelectorAll('.focus-sprint-btn').forEach(btn => {
     } else {
       todo.sprintTargetMs = ms;
       todo.sprintStartedAt = Date.now(); // visible clock restarts from 0
+      sprintChimed = false; // fresh sprint may chime when it finishes
     }
     await dbPut(todo);
     updateFocusUI();
@@ -2708,6 +2805,7 @@ async function toggleTodo(id) {
 
   if (todo.completed === 0) {
     // Complete: active → completed (any stacked cycles are consumed)
+    playSfx('complete');
     todo.completed = 1;
     todo.completedAt = Date.now();
     syncNextRepeatDate(todo);
@@ -3471,6 +3569,10 @@ function toggleMotion(e) {
   document.documentElement.classList.toggle('reduce-motion', e.target.checked);
 }
 
+function toggleSfx(e) {
+  localStorage.setItem('sfxEnabled', JSON.stringify(e.target.checked));
+}
+
 // ── Service Worker Registration ────────────────────────────────
 
 if ('serviceWorker' in navigator) {
@@ -3569,6 +3671,9 @@ async function init() {
   document.getElementById('clear-data')?.addEventListener('click', clearAllData);
   document.getElementById('notif-toggle')?.addEventListener('change', toggleNotifications);
   if (document.getElementById('notif-toggle')) document.getElementById('notif-toggle').checked = notificationsEnabled();
+  document.getElementById('sfx-toggle')?.addEventListener('change', toggleSfx);
+  if (document.getElementById('sfx-toggle')) document.getElementById('sfx-toggle').checked = sfxEnabled();
+  document.getElementById('sfx-test')?.addEventListener('click', previewSfx);
   document.getElementById('clear-notif-history')?.addEventListener('click', () => {
     localStorage.removeItem(NOTIF_HISTORY_KEY);
     renderNotifHistory();

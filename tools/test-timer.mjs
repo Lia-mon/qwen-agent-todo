@@ -21,6 +21,7 @@ globalThis.focusFill = { style: {}, classList: { toggle() {} } };
 globalThis.focusTarget = {}; globalThis.focusAllTimeEl = {};
 globalThis.document = { getElementById: () => ({ addEventListener() {} }), addEventListener() {}, querySelectorAll: () => [] };
 globalThis.updateTimerButtons = () => {};
+globalThis.playSfx = () => {}; // sound effects are stubbed out in unit tests
 globalThis.active = active; globalThis.completed = completed;
 globalThis.dbPut = dbPut; globalThis.showConfirm = showConfirm;
 (0, eval)(fmtSrc + '\n' + timerSrc + `

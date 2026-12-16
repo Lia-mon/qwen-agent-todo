@@ -211,7 +211,7 @@ const sprintState = await evaluate(`(() => {
   const btn = document.querySelector('.focus-sprint-btn[data-sprint="10"]');
   return { running: !!t.timerStartedAt, sprintMs: t.sprintTargetMs, target: document.getElementById('focus-target').textContent, barVisible: !document.getElementById('focus-progress').hidden, btnActive: btn.classList.contains('active'), elapsed: document.getElementById('focus-elapsed').textContent };
 })()`);
-check('🏃 10 min sets sprint target, restarts clock at 0, highlights', sprintState.running === true && sprintState.sprintMs === 600e3 && /🏃 10m planned/.test(sprintState.target) && sprintState.barVisible === true && sprintState.btnActive === true && /^0:0\d$/.test(sprintState.elapsed), JSON.stringify(sprintState));
+check('🏃 10 min sets sprint target, clock counts down from 10:00, highlights', sprintState.running === true && sprintState.sprintMs === 600e3 && /🏃 10m planned/.test(sprintState.target) && sprintState.barVisible === true && sprintState.btnActive === true && /^9:5\d$/.test(sprintState.elapsed), JSON.stringify(sprintState));
 await shot('07b-sprint-focus');
 await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`); // re-click → clear
 await sleep(300);
