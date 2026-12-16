@@ -1949,6 +1949,16 @@ html.row-lines #completed-list > li:nth-child(even) {
   letter-spacing: 0.02em;
 }
 
+.focus-instance {
+  min-height: 1em;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+
+.focus-instance[hidden] {
+  display: none;
+}
+
 .focus-progress {
   width: 100%;
   height: 8px;

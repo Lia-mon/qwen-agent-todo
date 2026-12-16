@@ -196,12 +196,14 @@ await sleep(400);
 await evaluate(clickInItem('timer-toggle', 'Sprint task'));
 await sleep(300);
 check('focus view has no all-time line', await evaluate(`document.getElementById('focus-alltime') === null && !document.querySelector('#focus-view .focus-alltime')`));
+check('task-total line hidden with nothing banked', await evaluate(`document.getElementById('focus-instance').hidden`));
 // backdate the session 5m + bank 20m of cycle history: the modal clock tracks
 // this session only (5:00, not 25:00) — banked time belongs to the details panel.
 await evaluate(`(async () => { const t = active.find(t => t.text === 'Sprint task'); t.timerStartedAt = Date.now() - 5*60*1000; t.timeSpentMs = 1200e3; await dbPut(t); updateFocusUI(); })()`);
 await sleep(150);
-const sprintStart = await evaluate(`({ elapsed: document.getElementById('focus-elapsed').textContent, badge: (document.querySelector('.timer-running') || {}).textContent })`);
+const sprintStart = await evaluate(`({ elapsed: document.getElementById('focus-elapsed').textContent, badge: (document.querySelector('.timer-running') || {}).textContent, instance: document.getElementById('focus-instance').textContent, instanceHidden: document.getElementById('focus-instance').hidden })`);
 check('session clock ignores banked cycle time', /^5:0\d$/.test(sprintStart.elapsed) && /⏱ 5:0\d/.test(String(sprintStart.badge)), JSON.stringify(sprintStart));
+check('task-total line shows banked + session (25:00)', sprintStart.instanceHidden === false && /Task total: 25:0\d/.test(sprintStart.instance), JSON.stringify(sprintStart));
 await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`);
 await sleep(300);
 const sprintState = await evaluate(`(() => {

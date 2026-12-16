@@ -1910,6 +1910,7 @@ let focusTickId = null;
 const focusView = document.getElementById('focus-view');
 const focusName = document.getElementById('focus-name');
 const focusElapsedEl = document.getElementById('focus-elapsed');
+const focusInstanceEl = document.getElementById('focus-instance');
 const focusProgress = document.getElementById('focus-progress');
 const focusFill = document.getElementById('focus-progress-fill');
 const focusTarget = document.getElementById('focus-target');
@@ -2036,6 +2037,11 @@ function updateFocusUI() {
   const elapsed = sessionElapsed(todo, now);
   focusName.textContent = todo.text;
   focusElapsedEl.textContent = formatClock(elapsed);
+  // Small line under the clock: this task's total for the current instance
+  // (banked cycle time + running session). Hidden when nothing is banked yet.
+  const banked = todo.timeSpentMs || 0;
+  focusInstanceEl.hidden = banked <= 0;
+  focusInstanceEl.textContent = banked > 0 ? `Task total: ${formatClock(focusElapsed(todo, now))}` : '';
   const durationMs = cycleTargetMs(todo);
   if (durationMs) {
     focusProgress.hidden = false;
