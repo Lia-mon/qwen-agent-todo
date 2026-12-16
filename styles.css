@@ -1742,6 +1742,47 @@ html.row-lines #completed-list > li:nth-child(even) {
   padding: 0 24px 20px;
 }
 
+/* ── Sprint Picker Dialog ─────────────────────────────────────── */
+
+#sprint-dialog {
+  border: none;
+  border-radius: var(--radius-xl);
+  padding: 0;
+  max-width: 420px;
+  width: 90%;
+  box-shadow: var(--shadow-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  margin: auto;
+}
+
+#sprint-dialog::backdrop {
+  background: var(--color-backdrop);
+  backdrop-filter: blur(4px);
+}
+
+#sprint-dialog h3 {
+  padding: 20px 24px 0;
+  margin: 0;
+}
+
+.sprint-buttons {
+  flex-wrap: wrap;
+  padding: 0 24px 20px;
+}
+
+.sprint-btn {
+  flex: 1 1 0;
+  align-self: stretch;
+  white-space: nowrap;
+}
+
+#sprint-go {
+  flex: 1 1 100%;
+  align-self: stretch;
+  font-weight: 600;
+}
+
 .dialog-neutral {
   padding: 10px 20px;
   font-size: 1rem;
