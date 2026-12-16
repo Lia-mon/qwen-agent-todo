@@ -1403,12 +1403,8 @@ function buildItem(todo, view) {
     }
 
     if (todo.timerStartedAt) {
-      const tmBadge = document.createElement('span');
-      tmBadge.className = 'badge timer-running';
-      tmBadge.dataset.action = 'timer-open';
-      tmBadge.dataset.id = todo.id;
+      const tmBadge = buildTimerBadge(todo);
       tmBadge.textContent = '⏱ ' + formatClock(sessionElapsed(todo, now));
-      tmBadge.title = 'Focus timer running — click to open';
       meta.appendChild(tmBadge);
     }
 
@@ -1967,15 +1963,8 @@ function bankRunningSession(todo, now = Date.now()) {
   delete todo.sprintStartedAt;
 }
 
-/** Current-cycle target: a sprint override if set, else the planned duration. */
-function cycleTargetMs(todo) {
-  return todo.sprintTargetMs || (todo.duration ? getDurationMs(todo.duration) : null);
-}
-
-/** Starts (or, with another running, swaps to) a focus session on a task.
- *  @param {Object} todo - The task to focus on.
- *  @param {number} [sprintMs] - Optional one-cycle target override (🏃 sprint); omit for a normal start. */
-async function startFocusTimer(todo, sprintMs = null) {
+/** Starts (or, with another running, swaps to) a focus session on a task. */
+async function startFocusTimer(todo) {
   if (!todo || todo.timerStartedAt) return;
   const running = findRunningTimer();
   if (running) {
@@ -1987,9 +1976,9 @@ async function startFocusTimer(todo, sprintMs = null) {
     await stopFocusTimer(running);
   }
   todo.timerStartedAt = Date.now();
+  // A fresh session starts clean: no sprint target, no restarted clock.
+  delete todo.sprintTargetMs;
   delete todo.sprintStartedAt;
-  if (sprintMs > 0) todo.sprintTargetMs = sprintMs;
-  else delete todo.sprintTargetMs;
   await dbPut(todo);
   updateTimerButtons();
   openFocusView(todo);
@@ -2035,19 +2024,19 @@ function updateFocusUI() {
   if (!todo || !todo.timerStartedAt) { closeFocusView(); syncFocusTick(); return; }
   const now = Date.now();
   const elapsed = sessionElapsed(todo, now);
+  const totalElapsed = focusElapsed(todo, now);
   focusName.textContent = todo.text;
   focusElapsedEl.textContent = formatClock(elapsed);
   // Small line under the clock: this task's total for the current instance
   // (banked cycle time + running session). Hidden when nothing is banked yet.
-  const banked = todo.timeSpentMs || 0;
-  focusInstanceEl.hidden = banked <= 0;
-  focusInstanceEl.textContent = banked > 0 ? `Task total: ${formatClock(focusElapsed(todo, now))}` : '';
-  const durationMs = cycleTargetMs(todo);
+  focusInstanceEl.hidden = !(todo.timeSpentMs > 0);
+  focusInstanceEl.textContent = `Task total: ${formatClock(totalElapsed)}`;
   // Bar semantics: a sprint bar counts the (restarted) session clock against
   // the sprint target; otherwise it mirrors the details bar — the whole
   // instance (banked + running) against the planned duration.
   const sprintActive = Boolean(todo.sprintTargetMs);
-  const barElapsed = sprintActive ? elapsed : focusElapsed(todo, now);
+  const barElapsed = sprintActive ? elapsed : totalElapsed;
+  const durationMs = sprintActive ? todo.sprintTargetMs : (todo.duration ? getDurationMs(todo.duration) : null);
   if (durationMs) {
     focusProgress.hidden = false;
     focusTarget.hidden = false;
@@ -2066,6 +2055,16 @@ function updateFocusUI() {
   }
 }
 
+/** Builds the ⏱ "timer running" badge element for a task card. */
+function buildTimerBadge(todo) {
+  const badge = document.createElement('span');
+  badge.className = 'badge timer-running';
+  badge.dataset.action = 'timer-open';
+  badge.dataset.id = String(todo.id);
+  badge.title = 'Focus timer running — click to open';
+  return badge;
+}
+
 /** Syncs card buttons/badges with running state (structural changes). */
 function updateTimerButtons() {
   const now = Date.now();
@@ -2082,11 +2081,7 @@ function updateTimerButtons() {
     let badge = li.querySelector('.badge.timer-running');
     if (running) {
       if (!badge) {
-        badge = document.createElement('span');
-        badge.className = 'badge timer-running';
-        badge.dataset.action = 'timer-open';
-        badge.dataset.id = String(todo.id);
-        badge.title = 'Focus timer running — click to open';
+        badge = buildTimerBadge(todo);
         const meta = li.querySelector('.meta');
         if (meta) meta.appendChild(badge);
       }
