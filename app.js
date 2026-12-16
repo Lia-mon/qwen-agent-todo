@@ -146,13 +146,16 @@ const filtersPanel = document.querySelector('.filters');
 const DB_NAME = 'TodoAppDB';
 
 /** @type {number} */
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 /** @type {string} */
 const STORE_NAME = 'todos';
 
 /** @type {string} */
 const PROFILES_STORE_NAME = 'profiles';
+
+/** @type {string} */
+const SFX_STORE_NAME = 'sfx';
 
 /** @type {IDBDatabase | null} */
 let db = null;
@@ -319,6 +322,12 @@ function onUpgradeNeeded(event) {
 
   if (oldVersion < 3) {
     migrateToV3(event.target.transaction);
+  }
+
+  if (oldVersion < 4) {
+    if (!database.objectStoreNames.contains(SFX_STORE_NAME)) {
+      database.createObjectStore(SFX_STORE_NAME, { keyPath: 'id' });
+    }
   }
 }
 
@@ -1894,6 +1903,284 @@ function updateTimers() {
  * Highlights the currently active filter buttons based on filter state.
  * @returns {void}
  */
+// ── Sound Effects ───────────────────────────────────────────
+
+/** Whether the user has enabled sound effects (Settings → Personalization). Default: on. */
+function sfxEnabled() {
+  return JSON.parse(localStorage.getItem('sfxEnabled') || 'true');
+}
+
+// The three events that can make a sound — used for the palette, the
+// settings UI, and validation of stored custom clips.
+const SFX_EVENTS = [
+  { id: 'complete', label: 'Complete a task' },
+  { id: 'start', label: 'Start a focus session' },
+  { id: 'sprint', label: 'Finish a sprint' },
+];
+
+/** Custom user-uploaded clips: eventId -> HTMLAudio element (object URL). */
+const sfxPlayers = {};
+/** eventId -> original file name, for the settings UI. */
+const sfxNames = {};
+/** eventId -> pending cut-off timer (pause handle for trimmed clips). */
+const sfxCutTimers = {};
+/** eventId -> pending rAF handle for an in-progress fade-out. */
+const sfxFades = {};
+/** Clip fade-out length (ms). Clips ease down to silence over this. */
+const SFX_FADE_MS = 250;
+
+/**
+ * Eases a playing clip down to silence (quadratic curve) and resets it,
+ * restoring the user's volume for the next play. Fire-and-forget.
+ */
+function sfxFadeOut(name, player) {
+  const startVol = player.volume;
+  const t0 = performance.now();
+  const step = () => {
+    const k = Math.max(0, 1 - (performance.now() - t0) / SFX_FADE_MS);
+    try { player.volume = startVol * k * k; } catch { /* ignore */ }
+    if (k > 0 && !player.paused) { sfxFades[name] = requestAnimationFrame(step); return; }
+    sfxFades[name] = 0;
+    try { player.pause(); player.currentTime = 0; player.volume = startVol; } catch { /* ignore */ }
+  };
+  sfxFades[name] = requestAnimationFrame(step);
+}
+
+/** Schedules the ease-out for a clip playing to its natural end. */
+function sfxArmEndFade(name, player) {
+  const arm = () => {
+    const endMs = player.duration * 1000;
+    if (!Number.isFinite(endMs) || endMs <= 0) return;
+    clearTimeout(sfxCutTimers[name]);
+    sfxCutTimers[name] = setTimeout(() => sfxFadeOut(name, player), Math.max(0, endMs - SFX_FADE_MS));
+  };
+  if (player.readyState >= 1) arm();
+  else player.addEventListener('loadedmetadata', arm, { once: true });
+}
+
+/** Per-event tuning: volume (0–100) and cut-off length in seconds (0 = full clip). */
+function sfxPrefs() {
+  try { return JSON.parse(localStorage.getItem('sfxPrefs') || '{}') || {}; } catch { return {}; }
+}
+function sfxPref(id) {
+  const p = sfxPrefs()[id] || {};
+  return {
+    vol: typeof p.vol === 'number' ? p.vol : 100,
+    dur: typeof p.dur === 'number' && p.dur > 0 ? p.dur : 0,
+  };
+}
+function setSfxPref(id, patch) {
+  const all = sfxPrefs();
+  all[id] = { ...sfxPref(id), ...patch };
+  localStorage.setItem('sfxPrefs', JSON.stringify(all));
+}
+
+/** Stores a custom clip (Blob + name) for an event in IndexedDB. */
+function sfxStorePut(entry) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SFX_STORE_NAME, 'readwrite');
+    tx.objectStore(SFX_STORE_NAME).put(entry);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** Reads all stored custom clips. */
+function sfxStoreGetAll() {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SFX_STORE_NAME, 'readonly');
+    const req = tx.objectStore(SFX_STORE_NAME).getAll();
+    tx.oncomplete = () => resolve(req.result || []);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** Removes a stored custom clip. */
+function sfxStoreDelete(id) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SFX_STORE_NAME, 'readwrite');
+    tx.objectStore(SFX_STORE_NAME).delete(id);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** Lazily-created AudioContext — only exists once the first sound plays. */
+let sfxCtx = null;
+
+function getSfxCtx() {
+  const AC = typeof AudioContext !== 'undefined' ? AudioContext
+    : (typeof webkitAudioContext !== 'undefined' ? webkitAudioContext : null);
+  if (!AC) return null;
+  if (!sfxCtx) {
+    try { sfxCtx = new AC(); } catch { return null; }
+  }
+  // iOS/Safari may suspend the context until a user gesture; nudge it.
+  if (sfxCtx.state === 'suspended') sfxCtx.resume().catch(() => {});
+  return sfxCtx;
+}
+
+/**
+ * Plays one soft tone. Deliberately mellow: laptop and phone speakers are
+ * tiny, so everything is gentle sine/triangle with smooth envelopes.
+ */
+function sfxTone(ctx, { freq, at = 0, dur = 0.3, type = 'triangle', vol = 0.2 }) {
+  const t0 = ctx.currentTime + at;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.value = freq;
+  // Soft attack, smooth decay — no clicks, no harsh edges.
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.05);
+}
+
+/**
+ * The sound palette. Synthesized for now — each entry is a single call
+ * site, so swapping in real recordings (.mp3) later touches only here.
+ */
+const SFX = {
+  /** Task complete: gentle rising C-major arpeggio, a soft "ta-da". */
+  complete(ctx, k = 1) {
+    sfxTone(ctx, { freq: 523.25, dur: 0.35, vol: 0.2 * k });
+    sfxTone(ctx, { freq: 659.25, at: 0.09, dur: 0.35, vol: 0.2 * k });
+    sfxTone(ctx, { freq: 783.99, at: 0.18, dur: 0.5, vol: 0.2 * k });
+  },
+  /** Focus session start: soft rising two-note "off we go". */
+  start(ctx, k = 1) {
+    sfxTone(ctx, { freq: 440, type: 'sine', dur: 0.18, vol: 0.15 * k });
+    sfxTone(ctx, { freq: 659.25, at: 0.1, type: 'sine', dur: 0.3, vol: 0.15 * k });
+  },
+  /** Sprint finished: bright double bell — "ding-ding!". */
+  sprint(ctx, k = 1) {
+    sfxTone(ctx, { freq: 880, type: 'sine', dur: 0.25, vol: 0.18 * k });
+    sfxTone(ctx, { freq: 880, at: 0.18, type: 'sine', dur: 0.4, vol: 0.18 * k });
+    sfxTone(ctx, { freq: 1318.51, at: 0.18, type: 'sine', dur: 0.4, vol: 0.06 * k }); // shimmer
+  },
+};
+
+/**
+ * Plays an event's sound: the user's custom clip if one is set, otherwise
+ * the synthesized palette. Honors the per-event volume (both paths) and the
+ * cut-off length (clips only; 0 = play the whole clip). Clips ease out over
+ * the last few ms instead of stopping dead. Fire-and-forget.
+ */
+function playEventSound(name) {
+  const { vol, dur } = sfxPref(name);
+  const custom = sfxPlayers[name];
+  if (custom) {
+    clearTimeout(sfxCutTimers[name]);
+    cancelAnimationFrame(sfxFades[name]);
+    try {
+      custom.volume = Math.min(1, Math.max(0, vol / 100));
+      custom.currentTime = 0;
+      custom.play().catch(() => {});
+      if (dur > 0) {
+        // Ease out so the clip reaches silence right at the cut-off mark.
+        sfxCutTimers[name] = setTimeout(() => sfxFadeOut(name, custom),
+          Math.max(0, dur * 1000 - SFX_FADE_MS));
+      } else {
+        sfxArmEndFade(name, custom);
+      }
+    } catch { /* ignore */ }
+    return;
+  }
+  const ctx = getSfxCtx();
+  if (!ctx || !SFX[name]) return;
+  try { SFX[name](ctx, Math.min(1, Math.max(0, vol / 100))); } catch { /* audio must never break app logic */ }
+}
+
+/** Silences everything: playing clips, pending cut-offs, and synth tails. */
+function stopAllSfx() {
+  for (const id of Object.keys(sfxPlayers)) {
+    clearTimeout(sfxCutTimers[id]);
+    cancelAnimationFrame(sfxFades[id]);
+    const player = sfxPlayers[id];
+    try { player.pause(); player.currentTime = 0; } catch { /* ignore */ }
+  }
+  // Suspends the shared context so in-flight synth tones die too.
+  if (sfxCtx && sfxCtx.state === 'running') sfxCtx.suspend().catch(() => {});
+}
+
+/** Plays a named sound effect if enabled. Silently no-ops without Web Audio. */
+function playSfx(name) {
+  if (!sfxEnabled()) return;
+  playEventSound(name);
+}
+
+/** Plays the completion sound regardless of the toggle (Settings preview). */
+function previewSfx() {
+  playEventSound('complete');
+}
+
+/** Loads any stored custom clips into playable Audio elements (called at init). */
+async function initSfxPlayers() {
+  if (!db) return;
+  let entries = [];
+  try { entries = await sfxStoreGetAll(); } catch { return; }
+  for (const e of entries) {
+    if (!e || !SFX_EVENTS.some(ev => ev.id === e.id) || !(e.blob instanceof Blob)) continue;
+    sfxPlayers[e.id] = new Audio(URL.createObjectURL(e.blob));
+    sfxNames[e.id] = e.name || '';
+  }
+  renderSfxControls();
+}
+
+/** Saves an uploaded clip for an event and persists it (no preview playback). */
+async function setCustomSfx(eventId, file) {
+  if (!file || !(file.type || '').startsWith('audio/')) {
+    alert('That file doesn\u2019t look like audio.');
+    return;
+  }
+  try {
+    await sfxStorePut({ id: eventId, blob: file, name: file.name });
+  } catch {
+    alert('Could not save the audio clip.');
+    return;
+  }
+  if (sfxPlayers[eventId]) URL.revokeObjectURL(sfxPlayers[eventId].src);
+  clearTimeout(sfxCutTimers[eventId]);
+  cancelAnimationFrame(sfxFades[eventId]);
+  sfxPlayers[eventId] = new Audio(URL.createObjectURL(file));
+  sfxNames[eventId] = file.name;
+  renderSfxControls();
+}
+
+/** Removes an event's custom clip, falling back to the synth sound. */
+async function clearCustomSfx(eventId) {
+  try { await sfxStoreDelete(eventId); } catch { /* keep UI consistent anyway */ }
+  clearTimeout(sfxCutTimers[eventId]);
+  cancelAnimationFrame(sfxFades[eventId]);
+  if (sfxPlayers[eventId]) URL.revokeObjectURL(sfxPlayers[eventId].src);
+  delete sfxPlayers[eventId];
+  delete sfxNames[eventId];
+  renderSfxControls();
+}
+
+/** Syncs the custom-audio buttons and tuning inputs with stored state. */
+function renderSfxControls() {
+  SFX_EVENTS.forEach(({ id }) => {
+    const upload = document.querySelector(`[data-sfx-upload="${id}"]`);
+    const clear = document.querySelector(`[data-sfx-clear="${id}"]`);
+    if (!upload || !clear) return;
+    const has = Boolean(sfxPlayers[id]);
+    upload.textContent = has ? 'Replace clip' : 'Upload clip';
+    upload.title = has && sfxNames[id] ? sfxNames[id] : '';
+    clear.hidden = !has;
+    const { vol, dur } = sfxPref(id);
+    const volInput = document.getElementById(`sfx-vol-${id}`);
+    const volVal = document.getElementById(`sfx-volval-${id}`);
+    const durInput = document.getElementById(`sfx-dur-${id}`);
+    if (volInput) volInput.value = vol;
+    if (volVal) volVal.textContent = `${vol}%`;
+    if (durInput && document.activeElement !== durInput) durInput.value = dur;
+  });
+}
+
 // ── Focus Timer ─────────────────────────────────────────────
 
 /** Sessions shorter than this are not banked (mis-click protection). */
@@ -1903,6 +2190,9 @@ const MIN_SESSION_MS = 30_000;
 let focusTodoId = null;
 /** @type {number | null} Id of the 1s tick interval while a session runs. */
 let focusTickId = null;
+
+// One-shot guard so a finished sprint chimes exactly once per sprint.
+let sprintChimed = false;
 
 const focusView = document.getElementById('focus-view');
 const focusName = document.getElementById('focus-name');
@@ -1984,6 +2274,7 @@ async function startFocusTimer(todo) {
   updateTimerButtons();
   openFocusView(todo);
   syncFocusTick();
+  playSfx('start');
 }
 
 /** Stops a task's running session, banking it if over the threshold. */
@@ -1991,6 +2282,7 @@ async function stopFocusTimer(todo) {
   if (!todo || !todo.timerStartedAt) return;
   bankRunningSession(todo);
   await dbPut(todo);
+  stopAllSfx(); // silence any sound that was still playing
   if (focusTodoId === todo.id) closeFocusView();
   syncFocusTick();
   updateTimerButtons();
@@ -2007,6 +2299,8 @@ async function toggleFocusTimer(id) {
 /** Opens the full-screen focus view for a running task. */
 function openFocusView(todo) {
   focusTodoId = todo.id;
+  // If the sprint target was already passed before opening, don't chime retroactively.
+  sprintChimed = Boolean(todo.sprintTargetMs && sessionElapsed(todo) >= todo.sprintTargetMs);
   focusView.hidden = false;
   updateFocusUI();
 }
@@ -2014,6 +2308,7 @@ function openFocusView(todo) {
 /** Closes the focus view. The session keeps running. */
 function closeFocusView() {
   focusTodoId = null;
+  sprintChimed = false;
   focusView.hidden = true;
 }
 
@@ -2026,8 +2321,13 @@ function updateFocusUI() {
   const now = Date.now();
   const elapsed = sessionElapsed(todo, now);
   const totalElapsed = focusElapsed(todo, now);
+  const sprintActive = Boolean(todo.sprintTargetMs);
   focusName.textContent = todo.text;
-  focusElapsedEl.textContent = formatClock(elapsed);
+  // Sprint: the big clock counts DOWN from the target and clamps at 0:00 —
+  // the session itself keeps running (the card badge keeps counting up).
+  focusElapsedEl.textContent = sprintActive
+    ? formatClock(Math.max(0, todo.sprintTargetMs - elapsed))
+    : formatClock(elapsed);
   // Small line under the clock: this task's total for the current instance
   // (banked cycle time + running session). Hidden when nothing is banked yet.
   focusInstanceEl.hidden = !(todo.timeSpentMs > 0);
@@ -2035,7 +2335,11 @@ function updateFocusUI() {
   // Bar semantics: a sprint bar counts the (restarted) session clock against
   // the sprint target; otherwise it mirrors the details bar — the whole
   // instance (banked + running) against the planned duration.
-  const sprintActive = Boolean(todo.sprintTargetMs);
+  // Chime once, the moment the sprint clock reaches its target.
+  if (sprintActive && !sprintChimed && elapsed >= todo.sprintTargetMs) {
+    sprintChimed = true;
+    playSfx('sprint');
+  }
   const barElapsed = sprintActive ? elapsed : totalElapsed;
   const durationMs = sprintActive ? todo.sprintTargetMs : (todo.duration ? getDurationMs(todo.duration) : null);
   if (durationMs) {
@@ -2165,6 +2469,7 @@ document.querySelectorAll('.focus-sprint-btn').forEach(btn => {
     } else {
       todo.sprintTargetMs = ms;
       todo.sprintStartedAt = Date.now(); // visible clock restarts from 0
+      sprintChimed = false; // fresh sprint may chime when it finishes
     }
     await dbPut(todo);
     updateFocusUI();
@@ -2708,6 +3013,7 @@ async function toggleTodo(id) {
 
   if (todo.completed === 0) {
     // Complete: active → completed (any stacked cycles are consumed)
+    playSfx('complete');
     todo.completed = 1;
     todo.completedAt = Date.now();
     syncNextRepeatDate(todo);
@@ -3471,6 +3777,10 @@ function toggleMotion(e) {
   document.documentElement.classList.toggle('reduce-motion', e.target.checked);
 }
 
+function toggleSfx(e) {
+  localStorage.setItem('sfxEnabled', JSON.stringify(e.target.checked));
+}
+
 // ── Service Worker Registration ────────────────────────────────
 
 if ('serviceWorker' in navigator) {
@@ -3541,6 +3851,7 @@ async function resolveCurrentProfile() {
 async function init() {
   await openDB();
   await ensureStore();
+  await initSfxPlayers();
   currentProfileId = await resolveCurrentProfile();
   const reemergeResult = await runScheduledReemergence();
   ({ active, completed, deleted } = await dbGet(currentProfileId));
@@ -3569,6 +3880,42 @@ async function init() {
   document.getElementById('clear-data')?.addEventListener('click', clearAllData);
   document.getElementById('notif-toggle')?.addEventListener('change', toggleNotifications);
   if (document.getElementById('notif-toggle')) document.getElementById('notif-toggle').checked = notificationsEnabled();
+  document.getElementById('sfx-toggle')?.addEventListener('change', toggleSfx);
+  if (document.getElementById('sfx-toggle')) document.getElementById('sfx-toggle').checked = sfxEnabled();
+  document.getElementById('sfx-test')?.addEventListener('click', previewSfx);
+  document.querySelectorAll('[data-sfx-play]').forEach(btn => {
+    btn.addEventListener('click', () => { stopAllSfx(); playEventSound(btn.dataset.sfxPlay); });
+  });
+  document.querySelectorAll('[data-sfx-upload]').forEach(btn => {
+    btn.addEventListener('click', () => document.querySelector(`[data-sfx-input="${btn.dataset.sfxUpload}"]`)?.click());
+  });
+  document.querySelectorAll('[data-sfx-input]').forEach(input => {
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (file) setCustomSfx(input.dataset.sfxInput, file);
+      input.value = '';
+    });
+  });
+  document.querySelectorAll('[data-sfx-clear]').forEach(btn => {
+    btn.addEventListener('click', () => clearCustomSfx(btn.dataset.sfxClear));
+  });
+  // Per-event volume + cut-off tuning
+  SFX_EVENTS.forEach(({ id }) => {
+    const vol = document.getElementById(`sfx-vol-${id}`);
+    const volVal = document.getElementById(`sfx-volval-${id}`);
+    const dur = document.getElementById(`sfx-dur-${id}`);
+    vol?.addEventListener('input', () => {
+      setSfxPref(id, { vol: Number(vol.value) });
+      if (volVal) volVal.textContent = `${vol.value}%`;
+      if (sfxPlayers[id]) sfxPlayers[id].volume = Number(vol.value) / 100;
+    });
+    vol?.addEventListener('change', () => playEventSound(id)); // audition on release
+    dur?.addEventListener('change', () => {
+      const v = Math.max(0, Number(dur.value) || 0);
+      dur.value = v;
+      setSfxPref(id, { dur: v });
+    });
+  });
   document.getElementById('clear-notif-history')?.addEventListener('click', () => {
     localStorage.removeItem(NOTIF_HISTORY_KEY);
     renderNotifHistory();

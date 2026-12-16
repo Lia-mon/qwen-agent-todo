@@ -211,7 +211,7 @@ const sprintState = await evaluate(`(() => {
   const btn = document.querySelector('.focus-sprint-btn[data-sprint="10"]');
   return { running: !!t.timerStartedAt, sprintMs: t.sprintTargetMs, target: document.getElementById('focus-target').textContent, barVisible: !document.getElementById('focus-progress').hidden, btnActive: btn.classList.contains('active'), elapsed: document.getElementById('focus-elapsed').textContent };
 })()`);
-check('🏃 10 min sets sprint target, restarts clock at 0, highlights', sprintState.running === true && sprintState.sprintMs === 600e3 && /🏃 10m planned/.test(sprintState.target) && sprintState.barVisible === true && sprintState.btnActive === true && /^0:0\d$/.test(sprintState.elapsed), JSON.stringify(sprintState));
+check('🏃 10 min sets sprint target, clock counts down from 10:00, highlights', sprintState.running === true && sprintState.sprintMs === 600e3 && /🏃 10m planned/.test(sprintState.target) && sprintState.barVisible === true && sprintState.btnActive === true && /^9:5\d$/.test(sprintState.elapsed), JSON.stringify(sprintState));
 await shot('07b-sprint-focus');
 await evaluate(`document.querySelector('.focus-sprint-btn[data-sprint="10"]').click()`); // re-click → clear
 await sleep(300);
@@ -393,6 +393,77 @@ await sleep(800);
 const afterOrphan = await evaluate(`JSON.stringify({ alerts: window.__alerts, texts: active.map(t => t.text), ghost: [...active, ...completed, ...deleted].some(t => t.text === 'Ghost') })`);
 const orRes = JSON.parse(afterOrphan);
 check('orphan task skipped, valid task imported', orRes.texts.includes('Valid import') && !orRes.ghost && orRes.alerts.some(a => /skipped/.test(a)), afterOrphan);
+
+// ── custom sfx clips ──
+// Real (silent) tiny WAV so playback doesn't log decode errors.
+const sfxSetup = await evaluate(`(async () => {
+  const sampleRate = 8000, samples = 8;
+  const buf = new ArrayBuffer(44 + samples * 2);
+  const dv = new DataView(buf);
+  const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); dv.setUint32(4, 36 + samples * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, sampleRate, true); dv.setUint32(32, 2, true); ws(36, 'data');
+  dv.setUint32(40, samples * 2, true);
+  const file = new File([new Blob([buf], { type: 'audio/wav' })], 'beep.wav', { type: 'audio/wav' });
+  await setCustomSfx('complete', file);
+  const up = document.querySelector('[data-sfx-upload="complete"]');
+  const clear = document.querySelector('[data-sfx-clear="complete"]');
+  return {
+    label: up.textContent, title: up.title,
+    clearShown: !clear.hidden, hasPlayer: Boolean(sfxPlayers.complete),
+    stored: (await sfxStoreGetAll()).map(e => e.name),
+  };
+})()`);
+check('custom clip uploaded: UI + store updated',
+  sfxSetup.label === 'Replace clip' && sfxSetup.title === 'beep.wav' && sfxSetup.clearShown === true && sfxSetup.hasPlayer === true && sfxSetup.stored.join() === 'beep.wav',
+  JSON.stringify(sfxSetup));
+
+// survives reload (initSfxPlayers loads from IndexedDB)
+await send('Page.navigate', { url: 'http://localhost:8123/index.html' });
+await sleep(1200);
+const sfxAfterReload = await evaluate(`({
+  hasPlayer: Boolean(sfxPlayers.complete),
+  label: document.querySelector('[data-sfx-upload="complete"]').textContent,
+  clearShown: !document.querySelector('[data-sfx-clear="complete"]').hidden,
+})`);
+check('custom clip survives reload', sfxAfterReload.hasPlayer === true && sfxAfterReload.label === 'Replace clip' && sfxAfterReload.clearShown === true, JSON.stringify(sfxAfterReload));
+
+const sfxCleared = await evaluate(`(async () => {
+  await clearCustomSfx('complete');
+  return {
+    hasPlayer: Boolean(sfxPlayers.complete),
+    label: document.querySelector('[data-sfx-upload="complete"]').textContent,
+    clearShown: !document.querySelector('[data-sfx-clear="complete"]').hidden,
+    stored: (await sfxStoreGetAll()).length,
+  };
+})()`);
+check('reset restores synth, store emptied', sfxCleared.hasPlayer === false && sfxCleared.label === 'Upload clip' && sfxCleared.clearShown === false && sfxCleared.stored === 0, JSON.stringify(sfxCleared));
+
+const sfxTune = await evaluate(`(async () => {
+  const sampleRate = 8000, samples = 16000; // 2s of silence — long enough to prove cut-off
+  const buf = new ArrayBuffer(44 + samples * 2);
+  const dv = new DataView(buf);
+  const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); dv.setUint32(4, 36 + samples * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, sampleRate, true); dv.setUint32(32, 2, true); ws(36, 'data');
+  dv.setUint32(40, samples * 2, true);
+  await setCustomSfx('complete', new File([new Blob([buf], { type: 'audio/wav' })], 'beep.wav', { type: 'audio/wav' }));
+  const vol = document.getElementById('sfx-vol-complete');
+  vol.value = 40; vol.dispatchEvent(new Event('input')); vol.dispatchEvent(new Event('change'));
+  const dur = document.getElementById('sfx-dur-complete');
+  dur.value = '0.5'; dur.dispatchEvent(new Event('change'));
+  const p = sfxPref('complete');
+  const r = { vol: p.vol, dur: p.dur, playerVol: sfxPlayers.complete.volume, label: document.getElementById('sfx-volval-complete').textContent };
+  // cut-off actually pauses the clip early (clip is 2s, cut at 0.5s)
+  const cut = await new Promise(res => { setTimeout(() => res(sfxPlayers.complete.paused), 900); });
+  r.cutPausedEarly = cut;
+  localStorage.removeItem('sfxPrefs');
+  await clearCustomSfx('complete');
+  return r;
+})()`);
+check('volume + cut-off prefs stored and applied', sfxTune.vol === 40 && sfxTune.dur === 0.5 && Math.abs(sfxTune.playerVol - 0.4) < 0.001 && sfxTune.label === '40%' && sfxTune.cutPausedEarly === true, JSON.stringify(sfxTune));
 
 // ── errors ──
 check('no page/console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
